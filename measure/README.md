@@ -47,7 +47,8 @@ When you are not tracing, click a line to select it, drag its points to move the
 - **Unrolled cortex** (▤ or `R`): a second view under the picture, along the bone from left to right, surface on top, marrow
   cavity below, so growth marks run nearly level. Marks, transects (one click) and crossings can be placed there; they are
   stored as ordinary image points. A whole bone gives one endless strip, a crushed or partial one a strip per traced piece
-  of surface. **Local** evens out its contrast.
+  of surface. **Outer** zooms to the outer third of the cortex, where marks crowd together; the wheel zooms anywhere, ⤢ goes
+  back. **Local** evens out the contrast, but in grey: bands that differ in colour disappear.
 - **Local contrast** (☀, or `C`): shows every place relative to its surroundings, in grey.
 
 ### Assist (off unless switched on, top bar)
@@ -257,6 +258,14 @@ longer includes marks marked as guesses; `n_marks_linked` is the number of diffe
 - *restored ring*: part of the surface is lost (`outer_restored_deg`); the cortex there is taken to be as thick as beside the gap.
 - *pieces* (crushed): lengths of the blocks' edges added up; a mark's share is applied to them. Bone that is gone is not added,
   so the sum is a minimum when blocks are missing.
+
+**Published sizes.** Put a `published_sizes.csv` in or beside the exports folder (or name one with `--published`): `figure_id`, any of
+`circ_mm`, `area_mm2`, `diam_max_mm`, `diam_min_mm`, and `source`. The people measuring never see it. Sections then get:
+
+- `size_ratio`: digitized over published size, as a ratio of lengths;
+- `flag_size_mismatch`: off by more than `--size-tolerance` (default 0.1). If all published measures agree with each other, the scale bar is
+  suspect and `import_issues` says which scale would fit; otherwise it lists each measure, as one of them may be a misprint;
+- `px_per_mm_published`: the scale that the published size implies, also for figures without a scale bar.
 
 Error of a mark's circumference on simulated bones, median / worst tenth:
 

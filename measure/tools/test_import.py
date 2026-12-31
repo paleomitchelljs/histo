@@ -7,7 +7,8 @@ section traced over a 150-degree arc only, a wedge with no centre, a 0.1-schema 
 mark, and 0.4 exports: an eroded section (periosteum over 200 degrees, broken edge over the rest, a
 remodelling front, a transect, an interval count, guided zone answers, an other-light image), a close-up
 described as one field, elongated bones with marks preserved on different sides (mark order), and the eroded
-section and a wedge without a centre (broken share). Imports them into a temporary folder and compares
+section and a wedge without a centre (broken share), and sections with published sizes (right, wrong scale bar, no scale,
+misprint). Imports them into a temporary folder and compares
 circumferences with the true ellipse perimeters.
 
 Usage: python3 measure/tools/test_import.py
@@ -255,6 +256,30 @@ def main():
     check(imp.coverage([{"segments": [closed]}], [0, 0]) == 360, "closed ring coverage below 360")
     check(len(imp.close_periosteum({"curves": [peri(ring), gap_brk]})["curves"][0]["segments"][0]) == 24, "ring closed across a broken edge")
     check(len(imp.close_periosteum({"curves": [peri(arc)]})["curves"][0]["segments"][0]) == 14, "partial arc closed")
+
+    # ---- published sizes: a sound section, one whose scale bar is 27% too long, one without a scale, one misprinted diameter ----
+    P = T["periosteum"]; circ, area = ramanujan(P) / k, math.pi * P["rx"] * P["ry"] / k ** 2; dia = (2 * max(P["rx"], P["ry"]) / k, 2 * min(P["rx"], P["ry"]) / k)
+    src2, out2 = os.path.join(tmp, "sized", "exports"), os.path.join(tmp, "out2"); os.makedirs(src2)
+    for name in ("sound", "bar", "bare", "misprint", "unlisted"):
+        d = export(name, "A", "2026-01-01T00:00:00Z", schema="0.4"); d.update(setup={"view": "whole", "light": "plain"}, counts={}); cal = d["calibration"]
+        if name == "bar":
+            cal["p2"] = [cal["p1"][i] + 1.27 * (cal["p2"][i] - cal["p1"][i]) for i in (0, 1)]
+        if name == "bare":
+            d["calibration"] = None
+        json.dump(d, open(os.path.join(src2, f"{name}__A__x.json"), "w"))
+    with open(os.path.join(tmp, "sized", "published_sizes.csv"), "w", newline="") as fh:
+        w = csv.writer(fh); w.writerow(["figure_id", "circ_mm", "area_mm2", "diam_max_mm", "diam_min_mm", "source"])
+        for name in ("sound", "bar", "bare"):
+            w.writerow([name, circ, area, "", "", "Table 1"])
+        w.writerow(["misprint", circ, "", dia[0] * 1.6, dia[1], "Table 2"])
+    imp.main([src2, "--out", out2])
+    Q = {s["figure_id"]: s for s in csv.DictReader(open(os.path.join(out2, "digitized_sections.csv")))}
+    check(abs(float(Q["sound"]["size_ratio"]) - 1) < .01 and Q["sound"]["flag_size_mismatch"] == "False" and not Q["sound"]["import_issues"], f"sound size reported: {Q['sound']['size_ratio']} {Q['sound']['import_issues']}")
+    check(abs(float(Q["bar"]["size_ratio"]) - 1 / 1.27) < .01 and Q["bar"]["flag_size_mismatch"] == "True" and "the scale would be" in Q["bar"]["import_issues"], "wrong scale bar not found")
+    check(abs(float(Q["bar"]["px_per_mm_published"]) / k - 1) < .01, "scale from the published size wrong")
+    check(abs(float(Q["bare"]["px_per_mm_published"]) / k - 1) < .01 and Q["bare"]["size_ratio"] == "" and "px per mm" in Q["bare"]["import_issues"], "no scale suggested for a figure without a bar")
+    check(Q["misprint"]["flag_size_mismatch"] == "True" and "largest diameter 0.62" in Q["misprint"]["import_issues"] and "the scale would be" not in Q["misprint"]["import_issues"], f"misprinted diameter blamed on the scale: {Q['misprint']['import_issues']}")
+    check(Q["unlisted"]["size_ratio"] == "" and not Q["unlisted"]["import_issues"], "size compared without a published one")
 
     print("\n".join(fails) if fails else "all checks passed")
     return 1 if fails else 0

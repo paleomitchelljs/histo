@@ -27,6 +27,9 @@ Writes <out>/<prefix>{sections,curves,marks,zones,transects,lacunae,features,fea
   feature_zones  per zone and label: count, area and area fraction, with the zone's searched area taken from the
             tool's `derived.features` block (it needs the image, so it cannot be recomputed here)
 
+Published sizes: a published_sizes.csv beside the exports (or --published FILE) is compared with the digitized sizes, which
+shows wrong scale bars. One row per figure_id, any of circ_mm, area_mm2, diam_max_mm, diam_min_mm, and source.
+
 If the same measurer exported the same image more than once (same figure_id, measurer and repeat flag), only the
 latest export is kept and the others are listed as superseded. Standard library only.
 """
@@ -713,6 +716,56 @@ def section_size(d, R, mm):
     return o
 
 
+# ---------- published sizes ----------
+
+def read_sizes(paths, given=None):
+    """{figure_id: row} from the file given, or from published_sizes.csv in or beside the export folders."""
+    near = [os.path.join(q, "published_sizes.csv") for p in paths for q in (p, os.path.dirname(os.path.abspath(p)))]
+    out = {}
+    for f in [given] if given else dict.fromkeys(q for q in near if os.path.isfile(q)):
+        for r in csv.DictReader(open(f, newline="", encoding="utf-8-sig")):
+            out[(r.get("figure_id") or "").strip()] = r
+    return out
+
+
+def against_published(px, pub, k, tol):
+    """Compare a section with its published size. px: section_size() in pixels; k: px per mm, or None without a scale.
+    Every published measure gives the scale at which both would agree; size_ratio is the median of these over k, so it is a
+    ratio of lengths (area enters as its root, two diameters as their geometric mean). -> (columns, issue or None)"""
+    def num(name):
+        try:
+            v = float(pub.get(name) or "nan")
+        except ValueError:
+            v = math.nan
+        return v if v > 0 else None
+    fit = {}
+    if px.get("outer_circ_mm") and num("circ_mm"):
+        fit["circumference"] = px["outer_circ_mm"] / num("circ_mm")
+    if px.get("outer_area_mm2") and num("area_mm2"):
+        fit["area"] = math.sqrt(px["outer_area_mm2"] / num("area_mm2"))
+    d = {t: px[f"outer_{n}_mm"] / num(f"{n}_mm") for t, n in (("largest diameter", "diam_max"), ("smallest diameter", "diam_min"))
+         if px.get(f"outer_{n}_mm") and num(f"{n}_mm")}
+    each = {**fit, **d}
+    if d:
+        fit["diameter"] = math.prod(d.values()) ** (1 / len(d))
+    out = {f"published_{n}": num(n) for n in ("circ_mm", "area_mm2", "diam_max_mm", "diam_min_mm")}
+    out["published_size_source"] = (pub.get("source") or "").strip() or None
+    if not fit:
+        return out, None
+    v = sorted(fit.values())
+    m = (v[(len(v) - 1) // 2] + v[len(v) // 2]) / 2
+    out.update(px_per_mm_published=r4(m), size_ratio=r4(m / k) if k else None, flag_size_mismatch=None)
+    if not k:
+        return out, f"the published size gives {m:.4g} px per mm"
+    off = [f for f in v if abs(f / k - 1) > tol]
+    out["flag_size_mismatch"] = bool(off)
+    if not off:
+        return out, None
+    if max(each.values()) / min(each.values()) - 1 <= tol:   # all published measures say the same: the scale is suspect
+        return out, f"size is {m / k:.2f} of the published one: the scale would be {m:.4g} px per mm, not {k:.4g}"
+    return out, "size against the published one: " + ", ".join(f"{n} {f / k:.2f}" for n, f in each.items())
+
+
 # ---------- one export ----------
 def process(path, d, args):
     d = close_periosteum(d)
@@ -1001,6 +1054,12 @@ def process(path, d, args):
         srow[f"flag_{kf}"] = v
     for kf, v in (d.get("scores") or {}).items():
         srow[f"score_{kf}"] = v
+    pub = (getattr(args, "sizes", None) or {}).get(task.get("figure_id"))
+    if pub:
+        cols, issue = against_published(section_size(d, R, lambda px: px), pub, k, getattr(args, "size_tolerance", .1))
+        srow.update(cols)
+        if issue:
+            issues.append(issue)
     srow["notes"] = (d.get("notes") or "").replace("\n", " ").strip() or None
     srow["validation_warnings"] = "; ".join(d.get("validation_warnings") or []) or None
     srow["import_issues"] = "; ".join(issues) or None
@@ -1025,7 +1084,11 @@ def main(argv=None):
     ap.add_argument("--prefix", default="digitized_")
     ap.add_argument("--min-coverage", type=float, default=180,
                     help="degrees of arc a curve needs before its polar circumference is estimated (default 180)")
+    ap.add_argument("--published", help="CSV of published sizes (default: published_sizes.csv in or beside the export folders)")
+    ap.add_argument("--size-tolerance", type=float, default=.1,
+                    help="difference from the published size that is reported, as a share of length (default 0.1)")
     args = ap.parse_args(argv)
+    args.sizes = read_sizes(args.paths, args.published)
 
     docs, skipped = [], []
     for p in find_exports(args.paths):
@@ -1069,6 +1132,10 @@ def main(argv=None):
         print(f"  superseded by a later export: {p}")
     for p, why in skipped:
         print(f"  skipped {p}: {why}")
+    ratio = sorted(s["size_ratio"] for s in S if s.get("size_ratio"))
+    if ratio:
+        print(f"  published sizes: {len(ratio)} compared, median ratio {ratio[len(ratio) // 2]:.3f}, "
+              f"{sum(bool(s.get('flag_size_mismatch')) for s in S)} off by more than {100 * args.size_tolerance:.0f}%")
     for s in S:
         if s["import_issues"]:
             print(f"  {s['export_id']}: {s['import_issues']}")

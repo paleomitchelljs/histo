@@ -7,7 +7,7 @@
 "use strict";
 const HM = window.HM, G = window.HGeo, HPix = window.HPix; if (!HM) return;
 const { S, $, el } = HM, box = $("unroll"), cv = $("uPix"), sv = $("uSvg"), GAP = .03, EDGE = .06;
-const U = { on: false, lanes: [], at: [], total: 0, sig: "", key: null, u0: 0, u1: 1, v0: -EDGE, v1: 1 + EDGE, local: true, drag: null, cache: null };
+const U = { on: false, lanes: [], at: [], total: 0, sig: "", key: null, u0: 0, u1: 1, v0: -EDGE, v1: 1 + EDGE, local: false, drag: null, cache: null };
 
 // ---------- lanes side by side ----------
 const outlineSig = (d) => JSON.stringify([d.curves.filter((c) => ["periosteum", "broken_edge", "medullary"].includes(c.kind)).map((c) => [c.kind, c.segments]), d.flags.deformation_visible, d.setup.view]);
@@ -17,6 +17,11 @@ function relane() {
   if (fresh || !was) wide(); else { const k = U.total / was; U.u0 *= k; U.u1 *= k; } U.sig = sig; U.key = S.img.key; U.cache = null;
 }
 function wide() { U.u0 = 0; U.u1 = U.total; U.v0 = -EDGE; U.v1 = 1 + EDGE; }
+// The outer third, where marks crowd together as growth slows: enlarged in depth, at most twice as much as along the bone.
+function outer() {
+  const [W, H] = size(), mid = (U.u0 + U.u1) / 2, L = (laneAt(mid) || [U.lanes[0]])[0], e = G.laneEnds(L, L.len / 2) || G.laneEnds(L, 0), t = 1 / 3 + EDGE, w = 2 * W / H * t * Math.hypot(e[1][0] - e[0][0], e[1][1] - e[0][1]);
+  const k = Math.min(1, w / (U.u1 - U.u0)) * (U.u1 - U.u0) / 2; hold(mid - k, mid + k, -EDGE, t - EDGE);
+}
 const endless = () => U.lanes.length === 1 && U.lanes[0].closed;
 function laneAt(u) { if (endless()) return [U.lanes[0], u]; for (let i = 0; i < U.lanes.length; i++) if (u >= U.at[i] && u <= U.at[i] + U.lanes[i].len) return [U.lanes[i], u - U.at[i]]; return null; }
 const size = () => { const r = sv.getBoundingClientRect(); return [Math.max(1, Math.round(r.width)), Math.max(1, Math.round(r.height))]; };
@@ -70,8 +75,9 @@ function hold(u0, u1, v0, v1) {                                    // stay on th
 
 function toggle(on = !U.on) { const whole = S.img && S.view.w >= S.img.w && S.view.h >= S.img.h; U.on = on; box.hidden = !on; $("padUnroll").classList.toggle("active", on); if (on && S.doc) HM.used("unrolled"); U.cache = null; ghost(null); if (whole) HM.fit(); else HM.onResize(); redraw(); }
 $("padUnroll").addEventListener("click", () => S.doc && toggle()); $("uFit").addEventListener("click", () => { wide(); redraw(); });
+$("uOuter").addEventListener("click", () => { if (S.doc && U.lanes.length) { outer(); redraw(); } });
 $("uLocal").addEventListener("change", (e) => { U.local = e.target.checked; redraw(); });
 document.addEventListener("keydown", (ev) => { if (/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName) || ev.metaKey || ev.ctrlKey || ev.altKey || !S.doc) return; if (ev.key.toLowerCase() === "r") toggle(); });
 HM.hooks.render.push(redraw); HM.hooks.open.push(() => { U.sig = ""; if (U.on) { HM.used("unrolled"); redraw(); } });
-HM.unroll = { U, toggle, redraw, toImage, laneAt, relane };
+HM.unroll = { U, outer, toggle, redraw, toImage, laneAt, relane };
 })();
