@@ -17,6 +17,7 @@
   </div>
   <div class="hgroup">
     <input id="measurer" placeholder="Initials" size="10">
+    <button id="btnAssist" title="Draft, break, snap">Assist</button>
     <button id="btnUndo" class="icon" title="Undo (Ctrl/Cmd+Z)">↶</button>
     <button id="btnHelp" class="icon" title="Shortcuts (?)">?</button>
     <button id="btnExport" class="primary">Export</button>
@@ -37,23 +38,35 @@
   </aside>
 
   <section id="stage">
-    <svg id="svg" tabindex="0">
-      <g id="layerImg"></g>
-      <g id="layerShapes"></g>
-      <g id="layerVerts"></g>
-    </svg>
-    <canvas id="cartoon" hidden></canvas>
+    <div class="split">
+      <div class="main">
+        <canvas id="pix"></canvas>
+        <svg id="svg" tabindex="0">
+          <g id="layerShapes"></g>
+          <g id="layerVerts"></g>
+          <g id="layerGhost" pointer-events="none"></g>
+        </svg>
+      </div>
+      <canvas id="cartoon" hidden></canvas>
+    </div>
+    <div id="unroll" hidden>
+      <canvas id="uPix"></canvas>
+      <svg id="uSvg"></svg>
+      <div class="ubar"><label class="chk"><input type="checkbox" id="uLocal" checked>Local</label><button id="uFit" title="Fit">⤢</button></div>
+    </div>
     <div id="hint" class="hint"></div>
     <div class="pad" aria-label="Zoom">
       <button id="padIn" title="Zoom in (+)">+</button>
       <button id="padOut" title="Zoom out (−)">−</button>
       <button id="padFit" title="Fit (0)">⤢</button>
+      <button id="padUnroll" title="Unrolled cortex (R)">▤</button>
       <button id="padSwap" title="Other light (P)" hidden>◑</button>
       <button id="padAdjust" title="Contrast / brightness">☀</button>
     </div>
     <div class="adjust" id="adjust" aria-label="Image display" hidden>
       <label>◐ <input type="range" id="contrast" min="50" max="250" value="100"></label>
       <label>☀ <input type="range" id="brightness" min="50" max="200" value="100"></label>
+      <label><input type="checkbox" id="localC"> Local (C)</label>
     </div>
     <div id="status" class="status"></div>
     <div id="welcome" class="welcome">
@@ -121,6 +134,9 @@
     <tr><td>Esc</td><td>stop</td></tr>
     <tr><td>T</td><td>edit line</td></tr>
     <tr><td>P</td><td>other light</td></tr>
+    <tr><td>R</td><td>unrolled cortex</td></tr>
+    <tr><td>C</td><td>local contrast</td></tr>
+    <tr><td>S</td><td>snap (Assist)</td></tr>
     <tr><td>drag point</td><td>move</td></tr>
     <tr><td>right-click point</td><td>delete</td></tr>
     <tr><td>wheel, + −</td><td>zoom</td></tr>
@@ -131,8 +147,11 @@
     <tr><td>F / A</td><td>find similar / accept</td></tr>
   </table>
 </div>
+<script src="geometry.js"></script>
+<script src="raster.js"></script>
 <script src="guide.js"></script>
 <script src="app.js"></script>
 <script src="features.js"></script>
+<script src="unroll.js"></script>
 </body>
 </html>

@@ -1,4 +1,4 @@
-/* Histology Measure 0.4
+/* Histology Measure 0.5
  * Static, no build step, no server. Images are read from a local folder and never leave the machine.
  * Geometry is stored in IMAGE PIXELS. Derived measurements are computed at export and written under `derived`.
  * The screen is a sequence of steps (Image, Scale, Outline, Marks, Tissue, Whole bone, More, Export). Each step can be
@@ -7,10 +7,14 @@
  */
 (function () {
 "use strict";
-const TOOL_VERSION = "0.4.0";
-const SCHEMA_VERSION = "0.4";
-const IMG_EXT = /\.(png|jpe?g|webp|gif|bmp)$/i;
+const TOOL_VERSION = "0.5.0";
+const SCHEMA_VERSION = "0.5";
+const IMG_EXT = /\.(png|jpe?g|webp|gif|bmp|tiff?)$/i;
 const HG = window.HG;
+const { OUTER, dist, angle, hasPts, resample, distToPolyline, project, polyArea, inPoly, segsOf, coverageOf, angular, orderedBoundaries, fitCentre,
+  cortexRing, markCrossings, linkMarks, markSize, nearestOn, segmentCuts, lanes, laneEnds, onLanes } = window.HGeo;
+const HPix = window.HPix;
+const zones = (d = S.doc) => window.HGeo.zones(d);
 
 // Curve kinds. `boundary` kinds bound tissue zones; `outer` kinds are the outer edge (always outermost).
 const KINDS = {
@@ -25,7 +29,6 @@ const KINDS = {
   count_area:    { label: "Count area", short: "Area", color: "var(--c-count)", boundary: false, closed: true },
   ignore:        { label: "Ignore box", short: "Ign", color: "var(--c-ignore)", boundary: false, closed: true },
 };
-const OUTER = new Set(["periosteum", "broken_edge"]);
 const TAGGABLE = ["mark", "label", "efs_inner", "periosteum", "broken_edge", "medullary", "remodel_front"];
 const MARK_TYPES = [["LAG", "LAG"], ["annulus", "Annulus"], ["uncertain", "Unsure"]];
 const DYES = ["calcein", "alizarin", "tetracycline", "xylenol", "other"];
@@ -61,12 +64,12 @@ const STEPS = [
 ];
 
 const $ = (id) => document.getElementById(id);
-const svg = $("svg"), layerImg = $("layerImg"), layerShapes = $("layerShapes"), layerVerts = $("layerVerts");
+const svg = $("svg"), layerShapes = $("layerShapes"), layerVerts = $("layerVerts");
 const NS = "http://www.w3.org/2000/svg";
 const S = { tasks: [], idx: -1, files: new Map(), dirHandle: null, doc: null, tool: "pan", active: null,
             view: { x: 0, y: 0, w: 1000, h: 800 }, img: null, comp: null, blend: 0, undo: [], scaleClick: null, drag: null,
             space: false, lastActivity: Date.now(), hover: null, current: null, filter: { contrast: 100, brightness: 100 },
-            popFor: null, step: "image", openZone: null, tStart: null, activeT: null, align: null };
+            popFor: null, step: "image", openZone: null, tStart: null, activeT: null, align: null, local: false, breakAt: null, added: [] };
 
 // ---------- storage (per-viewer convenience only; the exported file is the record) ----------
 // Extension points (features.js): open/loaded image, drawing, label-tool clicks, export.
@@ -76,7 +79,8 @@ const store = {
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } },
   del(k) { try { localStorage.removeItem(k); } catch (e) { /* storage unavailable */ } },
 };
-const keyDoc = (fid) => "hm:doc:" + fid, keyStatus = (fid) => "hm:status:" + fid, keyComp = (file) => "hm:comp:" + file;
+S.assist = Object.assign({ on: false, snap: true }, store.get("hm:assist"));       // helpers that place points: off unless switched on
+const keyDoc = (fid) => "hm:doc:" + fid, keyStatus = (fid) => "hm:status:" + fid, keyComp = (file) => "hm:comp:" + file, keyScale = (fid) => "hm:scale:" + fid;
 
 // ---------- helpers ----------
 const el = (tag, attrs = {}, parent) => { const e = document.createElementNS(NS, tag);
@@ -85,11 +89,9 @@ const h = (tag, props = {}, ...kids) => { const e = document.createElement(tag);
   for (const k in props) { if (props[k] == null) continue; if (k === "class") e.className = props[k]; else if (k.startsWith("on")) e.addEventListener(k.slice(2), props[k]);
     else if (k in e && k !== "list") e[k] = props[k]; else e.setAttribute(k, props[k]); }
   for (const c of kids) if (c != null && c !== false) e.append(c); return e; };
-const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 const uid = () => Math.random().toString(36).slice(2, 9);
 const nice = (s) => String(s).replace(/_/g, " ");
 const rnd = (p) => [+p[0].toFixed(2), +p[1].toFixed(2)];
-const hasPts = (c) => c.segments.some((s) => s.length);
 let statusTimer = null;
 function status(msg, sticky) { $("status").textContent = msg; clearTimeout(statusTimer);
   if (!sticky) statusTimer = setTimeout(() => { $("status").textContent = ""; }, 5000); }
@@ -158,8 +160,7 @@ async function sha256(file) {
   const buf = await file.arrayBuffer(); const d = await crypto.subtle.digest("SHA-256", buf);
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
-const imgDims = (url) => new Promise((res, rej) => { const im = new Image(); im.onload = () => res([im.naturalWidth, im.naturalHeight]);
-  im.onerror = () => rej(new Error("cannot display this image format")); im.src = url; });
+const openPixels = (file) => HPix.openImage(file).catch((e) => { status(`${file.name}: cannot open (${e.message})`, true); return null; });
 
 async function openTask(i) {
   if (i < 0 || i >= S.tasks.length) return;
@@ -167,21 +168,17 @@ async function openTask(i) {
   const t = S.tasks[i];
   if (t._missing) { status(`Not in folder: ${t.file}`); return; }
   S.idx = i; S.active = null; S.undo = []; S.scaleClick = null; S.hover = null; S.current = null; S.tStart = null; S.activeT = null;
-  S.align = null; S.openZone = null; closePop(); status("");
+  S.align = null; S.openZone = null; S.breakAt = null; S.added = []; closePop(); status("");
   const file = S.files.get(t.file);
-  if (S.img && S.img.url) URL.revokeObjectURL(S.img.url);
-  const url = URL.createObjectURL(file);
-  const dims = await imgDims(url).catch((e) => { status(`${t.file}: ${e.message}`, true); return null; });
-  if (!dims) return;
-  S.img = { url, w: dims[0], h: dims[1] };
+  const pix = await openPixels(file); if (S.idx !== i) { HPix.closeImage(pix); return; }        // another image was chosen meanwhile
+  if (S.img) HPix.closeImage(S.img.pix); S.img = null; if (!pix) { S.doc = null; document.body.classList.add("nodoc"); renderTasks(); paint(); return; }
+  const dims = [pix.w, pix.h]; S.img = { key: uid(), pix, w: pix.w, h: pix.h };
   S.doc = migrate(store.get(keyDoc(t.figure_id))) || newDoc(t);
   S.doc.image.px_width = dims[0]; S.doc.image.px_height = dims[1];
   const hash = await sha256(file);
   S.doc.image.sha256 = hash;
   S.doc.image.sha256_matches_manifest = (t.sha256 && hash) ? t.sha256 === hash : null;
   if (S.doc.image.sha256_matches_manifest === false) status("Hash differs from manifest", true);
-  layerImg.innerHTML = "";
-  el("image", { href: url, x: 0, y: 0, width: dims[0], height: dims[1], id: "theImage" }, layerImg);
   await loadCompanion();
   $("welcome").hidden = true; document.body.classList.remove("nodoc");
   applyFilter(); renderTasks(); fit(); setTool("pan");
@@ -201,7 +198,7 @@ function newDoc(t) {
            measurer: $("measurer").value.trim() || null, repeat: !!(t.assignment && t.assignment.repeat),
            started_at: new Date().toISOString(), time_spent_s: 0,
            setup: { view: guessView(t.view), light: guessLight(t.light), companion: null, marks_mode: "trace" },
-           calibration: null, centre: null, centre_method: null, centre_fit: null, section: {}, flags: {}, curves: [], lacunae: [],
+           calibration: null, centre: null, centre_auto: true, centre_method: null, centre_fit: null, section: {}, flags: {}, curves: [], lacunae: [],
            counts: { visible_marks: null, visible_at_least: false, efs_lines_min: null }, field: null, scores: {}, notes: "", steps: {},
            features: { settings: {}, objects: [] } };
   if (t.companion_file) d.setup.companion = { file: t.companion_file, light: guessLight(t.companion_light), sha256: null, transform: null, transform_method: null };
@@ -210,9 +207,11 @@ function newDoc(t) {
 // 0.1 -> 0.2: double/multiple marks with a pair become branches; "section oblique" becomes the plane.
 // 0.2 -> 0.3: adds `features` and the `ignore` curve kind.
 // 0.3 -> 0.4: adds setup, counts, steps, field, centre_method; existing mark indices are kept as typed (index_auto false).
+// 0.4 -> 0.5: the centre can follow the outline (centre_auto); older centres stay as they were.
 function migrate(d) {
   if (!d) return null;
   if (d.schema_version === SCHEMA_VERSION) return d;
+  if (d.schema_version === "0.4") { d.migrated_from = d.migrated_from || "0.4"; d.centre_auto = false; d.schema_version = SCHEMA_VERSION; return d; }
   if (d.schema_version === "0.1") {
     for (const c of d.curves || []) if (c.kind === "mark") {
       if (c.mark_type === "double_multiple") { c.mark_type = "LAG"; c.branch_of = c.linked_to || null; }
@@ -228,7 +227,7 @@ function migrate(d) {
   const t = d.task || {};
   d.setup = { view: guessView(t.view), light: guessLight(t.light), companion: null, marks_mode: "trace" };
   if (d.flags && d.flags.no_centre === undefined) d.flags.no_centre = false;
-  d.centre_method = d.centre ? "clicked" : null; d.centre_fit = null;
+  d.centre_method = d.centre ? "clicked" : null; d.centre_fit = null; d.centre_auto = false;
   d.counts = { visible_marks: null, visible_at_least: false, efs_lines_min: null };
   d.field = null; d.steps = {};
   if (d.flags && d.flags.no_scale) d.steps.scale = { status: "skipped", reason: "no scale (0.3 flag)" };
@@ -239,6 +238,7 @@ function migrate(d) {
 }
 function saveDoc() {
   if (!S.doc) return;
+  const cal = S.doc.calibration; if (cal && cal.length && !cal.same_as) store.set(keyScale(S.doc.task.figure_id), cal);
   let ok = store.set(keyDoc(S.doc.task.figure_id), S.doc);
   if (!ok) {   // storage full (labelled features are large): drop drafts of images already exported, then retry
     for (const t of S.tasks) if (t.figure_id !== S.doc.task.figure_id && store.get(keyStatus(t.figure_id)) === "done") store.del(keyDoc(t.figure_id));
@@ -256,33 +256,23 @@ window.addEventListener("beforeunload", saveDoc);
 // ---------- other-light image of the same section ----------
 // Drawn over the main image through a similarity transform [a, b, tx, ty]: main = [a -b; b a] * companion + t.
 async function loadCompanion() {
-  if (S.comp && S.comp.url) URL.revokeObjectURL(S.comp.url);
-  S.comp = null; const old = $("theImage2"); if (old) old.remove();
+  if (S.comp) HPix.closeImage(S.comp.pix);
+  S.comp = null; applyCompanion();
   const c = S.doc.setup.companion; $("padSwap").hidden = true;
   if (!c) return;
   const f = S.files.get(c.file); if (!f) { status(`${c.file} not in folder`); return; }
-  const url = URL.createObjectURL(f), dims = await imgDims(url).catch(() => null);
-  if (!dims) { status(`${c.file}: unreadable`); return; }
-  S.comp = { url, w: dims[0], h: dims[1] };
+  const pix = await openPixels(f); if (!pix) return; if (S.doc.setup.companion !== c) { HPix.closeImage(pix); return; }
+  const dims = [pix.w, pix.h]; S.comp = { pix, w: pix.w, h: pix.h };
   c.px_width = dims[0]; c.px_height = dims[1];
   if (!c.sha256) c.sha256 = await sha256(f);
   if (!c.transform) {
     const s = S.img.w / dims[0];
-    c.transform = [s, 0, 0, 0]; c.transform_method = dims[0] === S.img.w && dims[1] === S.img.h ? "same_size" : "scaled_to_width";
+    const near = (a, b) => Math.abs(a / b - 1) < .005; c.transform = [s, 0, 0, 0]; c.transform_method = near(dims[0], S.img.w) && near(dims[1] * s, S.img.h) ? "same_size" : "scaled_to_width";
   }
-  el("image", { href: url, x: 0, y: 0, width: dims[0], height: dims[1], id: "theImage2" }, layerImg);
   store.set(keyComp(c.file), S.doc.task.figure_id);
   $("padSwap").hidden = false; applyCompanion();
 }
-function applyCompanion() {
-  const im2 = $("theImage2"), im = $("theImage"); if (!im) return;
-  if (!im2 || !S.doc.setup.companion) { im.style.opacity = 1; return; }
-  const raw = S.align && S.align.pts.length % 2 === 1;               // clicking the landmark on the other image
-  const [a, b, tx, ty] = S.doc.setup.companion.transform;
-  im2.setAttribute("transform", raw ? "" : `matrix(${a} ${b} ${-b} ${a} ${tx} ${ty})`);
-  im2.style.opacity = raw ? 1 : S.blend; im.style.opacity = raw ? 0 : 1;
-  im2.style.filter = im.style.filter;
-}
+const applyCompanion = () => paint();
 function swapLight() { if (!S.comp) return; S.blend = S.blend > 0.5 ? 0 : 1; applyCompanion(); renderPanels();
   status(S.blend ? lightName(S.doc.setup.companion.light) : lightName(S.doc.setup.light)); }
 const lightName = (v) => (LIGHTS.find(([k]) => k === v) || [0, "the other image"])[1].toLowerCase();
@@ -305,8 +295,23 @@ function alignClick(p) {
 
 // ---------- view ----------
 function svgSize() { const r = svg.getBoundingClientRect(); return [Math.max(r.width, 1), Math.max(r.height, 1)]; }
-function setView() { const v = S.view; svg.setAttribute("viewBox", `${v.x} ${v.y} ${v.w} ${v.h}`);
-  const im = $("theImage"); if (im) im.style.imageRendering = upp() < 0.5 ? "pixelated" : "auto"; renderAll(); }
+function setView() { const v = S.view; svg.setAttribute("viewBox", `${v.x} ${v.y} ${v.w} ${v.h}`); paint(); renderAll(); }
+// The picture is a canvas under the drawing: only what is in view is drawn, from a copy no larger than needed.
+let painting = false;
+function paint() { if (painting) return; painting = true; requestAnimationFrame(() => { painting = false; paintNow(); }); }
+function paintNow() {
+  const cv = $("pix"), g = cv.getContext("2d", { willReadFrequently: S.local }), [cw, ch] = svgSize(), k = S.local ? 1 : Math.min(window.devicePixelRatio || 1, 2), W = Math.round(cw * k), H = Math.round(ch * k);
+  if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; } else g.clearRect(0, 0, W, H);
+  if (!S.img || !S.doc) return;
+  const raw = S.align && S.align.pts.length % 2 === 1;               // clicking the landmark on the other image
+  if (!raw) HPix.draw(g, S.img.pix, S.view, W, H);
+  if (S.comp && (raw || S.blend > 0)) HPix.draw(g, S.comp.pix, S.view, W, H, { transform: raw ? [1, 0, 0, 0] : S.doc.setup.companion.transform, alpha: raw ? 1 : S.blend });
+  if (S.local) g.putImageData(HPix.localContrast(g.getImageData(0, 0, W, H)), 0, 0);
+}
+function setLocal(on) { S.local = on; $("localC").checked = on; if (on && S.doc) used("local_contrast"); paint(); }
+$("localC").addEventListener("change", (e) => setLocal(e.target.checked));
+// Aids used on this image, for the record.
+const used = (what) => { const u = S.doc.aids || (S.doc.aids = {}); u[what] = true; };
 function upp() { const [cw] = svgSize(); return S.view.w / cw; }       // image units per screen pixel
 function fit() {
   if (!S.img) return; const [cw, ch] = svgSize(); const pad = 1.04;
@@ -322,17 +327,16 @@ function toImg(ev) { const p = svg.createSVGPoint(); p.x = ev.clientX; p.y = ev.
 function zoomAt(p, f) { const v = S.view; const nw = v.w * f; if (nw < 5 || nw > 200000) return;
   S.view = { x: p[0] - (p[0] - v.x) * f, y: p[1] - (p[1] - v.y) * f, w: nw, h: v.h * f }; setView(); }
 const zoomMid = (f) => S.doc && zoomAt([S.view.x + S.view.w / 2, S.view.y + S.view.h / 2], f);
-function applyFilter() { const f = `contrast(${S.filter.contrast}%) brightness(${S.filter.brightness}%)`;
-  for (const id of ["theImage", "theImage2"]) { const im = $(id); if (im) im.style.filter = f; } }
+function applyFilter() { $("pix").style.filter = `contrast(${S.filter.contrast}%) brightness(${S.filter.brightness}%)`; }
 $("contrast").addEventListener("input", (e) => { S.filter.contrast = +e.target.value; applyFilter(); });
 $("brightness").addEventListener("input", (e) => { S.filter.brightness = +e.target.value; applyFilter(); });
 
 // ---------- undo ----------
-function snapshot() { const d = S.doc; return JSON.stringify({ c: d.calibration, z: d.centre, zm: d.centre_method, zf: d.centre_fit, v: d.curves, l: d.lacunae,
+function snapshot() { const d = S.doc; return JSON.stringify({ c: d.calibration, z: d.centre, za: d.centre_auto, zm: d.centre_method, zf: d.centre_fit, nc: d.flags.no_centre, v: d.curves, l: d.lacunae,
   t: d.setup.companion && d.setup.companion.transform }); }
 function pushUndo() { if (!S.doc) return; S.undo.push(snapshot()); if (S.undo.length > 200) S.undo.shift(); touch(); }
 function undo() { const u = S.undo.pop(); if (!u) return; const o = JSON.parse(u);
-  Object.assign(S.doc, { calibration: o.c, centre: o.z, centre_method: o.zm, centre_fit: o.zf, curves: o.v, lacunae: o.l });
+  Object.assign(S.doc, { calibration: o.c, centre: o.z, centre_auto: o.za, centre_method: o.zm, centre_fit: o.zf, curves: o.v, lacunae: o.l }); S.doc.flags.no_centre = o.nc;
   if (S.doc.setup.companion && o.t) S.doc.setup.companion.transform = o.t;
   if (S.active && !curve(S.active.curveId)) S.active = null; if (S.activeT && !curve(S.activeT)) { S.activeT = null; setTool("pan"); }
   applyCompanion(); renderAll(); renderPanels(); }
@@ -342,6 +346,7 @@ function setTool(t) {
   S.tool = t; S.scaleClick = null; S.tStart = null;
   if (t !== "trace") S.active = null;
   if (t !== "cross") S.activeT = null;
+  S.breakAt = null;
   if (t !== "align" && S.align) { S.align = null; applyCompanion(); }
   document.querySelectorAll("[data-tool]").forEach((b) => b.classList.toggle("active", b.dataset.tool === t));
   svg.classList.toggle("pan", t === "pan");
@@ -356,6 +361,7 @@ function updateHint() {
   if (S.tool === "label") return hint("Label");
   if (S.tool === "transect") return hint(`Transect · ${S.tStart ? "inner" : "outer"} end`);
   if (S.tool === "cross") return hint("Transect · crossings");
+  if (S.tool === "break" || S.tool === "cut") return hint(`${S.tool === "cut" ? "Cut" : "Broken"} · ${S.breakAt ? "end" : "start"}`);
   if (S.tool === "align") { const n = S.align.pts.length; return hint(`Align · ${n < 2 ? 1 : 2} · ${n % 2 ? "other" : "main"}`); }
   if (S.tool === "trace" && S.active) return hint(curveName(curve(S.active.curveId)));
   hint("");
@@ -452,6 +458,10 @@ function renderTag(c) {
       h("option", { value: "" }, "—"));
     for (const x of others) sel.append(h("option", { value: x.id, selected: c.branch_of === x.id }, curveName(x)));
     m.append(row("Branch of", sel));
+    if (others.length && !c.branch_of) { const join = h("select", { onchange: (e) => { const to = curve(e.target.value); if (!to) return; pushUndo();        // two stretches of one mark, traced as two
+        to.segments.push(...c.segments); to.confidence = Math.max(to.confidence, c.confidence); if (c.how) for (const k in c.how) to.how = Object.assign(to.how || {}, { [k]: ((to.how || {})[k] || 0) + c.how[k] }); if (c.zone && !to.zone) to.zone = c.zone;
+        S.doc.curves = S.doc.curves.filter((x) => x.id !== c.id); for (const x of S.doc.curves) if (x.branch_of === c.id) x.branch_of = to.id; S.current = to.id; closePop(); renderAll(); renderPanels(); } }, h("option", { value: "" }, "—"));
+      for (const x of others) join.append(h("option", { value: x.id }, curveName(x))); m.append(row("Join to", join)); }
     m.append(row("", h("label", { class: "chk" }, h("input", { type: "checkbox", checked: c.in_efs,
       onchange: (e) => { c.in_efs = e.target.checked; re(); } }), "in EFS")));
   }
@@ -494,121 +504,24 @@ document.addEventListener("pointerdown", (e) => {
 });
 $("btnHelp").addEventListener("click", () => { const hp = $("help"); hp.hidden = !hp.hidden; });
 
-// ---------- geometry ----------
-function resample(sg, step) { const out = [];
-  for (let i = 0; i < sg.length - 1; i++) { const a = sg[i], b = sg[i + 1], L = dist(a, b), n = Math.max(1, Math.ceil(L / step));
-    for (let j = 0; j < n; j++) out.push([a[0] + (b[0] - a[0]) * j / n, a[1] + (b[1] - a[1]) * j / n]); }
-  if (sg.length) out.push(sg[sg.length - 1]); return out; }
-// A periosteum traced all the way round ends a click short of where it started. Treat it as closed when the gap is
-// small (at most 12% of its length) and no broken edge was traced across the gap. The importer applies the same rule.
-function closeLoop(sg, kind, d) {
-  if (kind !== "periosteum" || sg.length < 4) return sg;
-  const a = sg[0], b = sg[sg.length - 1], gap = dist(a, b); let L = 0; for (let i = 1; i < sg.length; i++) L += dist(sg[i - 1], sg[i]);
-  if (!gap || gap > 0.12 * L) return sg;
-  const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-  if (d.curves.some((c) => c.kind === "broken_edge" && distToPolyline(mid, c.segments) < gap)) return sg;
-  return [...sg, a];
-}
-const segsOf = (c, d) => c.segments.map((sg) => closeLoop(sg, c.kind, d));
-function sample(c, max = 60) { const p = c.segments.flatMap((s) => resample(s, 2)); if (p.length <= max) return p;
-  const k = p.length / max; return [...Array(max)].map((_, i) => p[Math.floor(i * k)]); }
-function distToPolyline(p, segs) { let best = Infinity;
-  for (const s of segs) for (let i = 0; i < s.length - 1; i++) { const a = s[i], b = s[i + 1];
-    const dx = b[0] - a[0], dy = b[1] - a[1], L2 = dx * dx + dy * dy;
-    const t = L2 ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / L2)) : 0;
-    best = Math.min(best, Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy)); }
-  return best; }
-const angle = (q, z) => ((Math.atan2(q[1] - z[1], q[0] - z[0]) * 180 / Math.PI) + 360) % 360;
-function coverageOf(pts, z) { const bins = new Array(72).fill(false); for (const q of pts) bins[Math.floor(angle(q, z) / 5) % 72] = true; return bins; }
-// Angular coverage (5-degree bins) and the arc occupied, as [start, end] degrees clockwise in image coordinates.
-function angular(c, z, d = S.doc) {
-  const pts = segsOf(c, d).flatMap((s) => resample(s, 2)); if (!z || pts.length < 2) return null;
-  const bins = coverageOf(pts, z), n = bins.filter(Boolean).length; if (n === 72) return { coverage_deg: 360, arc_deg: [0, 360] };
-  let gapStart = 0, gapLen = 0;                       // the largest empty run marks where the arc is not
-  for (let i = 0; i < 72; i++) if (!bins[i]) { let L = 0; while (L < 72 && !bins[(i + L) % 72]) L++; if (L > gapLen) { gapLen = L; gapStart = i; } }
-  return { coverage_deg: n * 5, arc_deg: [((gapStart + gapLen) % 72) * 5, (gapStart * 5) % 360 || 360] };
-}
-function polyArea(pts) { let a = 0; for (let i = 0; i < pts.length; i++) { const p = pts[i], q = pts[(i + 1) % pts.length]; a += p[0] * q[1] - q[0] * p[1]; } return Math.abs(a) / 2; }
-function inPoly(p, pts) { let inside = false;
-  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) { const a = pts[i], b = pts[j];
-    if ((a[1] > p[1]) !== (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]) inside = !inside; }
-  return inside; }
-
-// Boundaries in radial order, innermost first. The medullary margin is always innermost and the outer edge
-// (periosteum, broken edge) always outermost; the rest are ordered by distance from the centre if set, otherwise
-// by distance below the outer edge (wedges with no centre), otherwise by kind and index.
-function orderedBoundaries(doc = S.doc) {
-  const bs = doc.curves.filter((c) => KINDS[c.kind].boundary && !c.branch_of && hasPts(c));
-  const z = doc.centre, outerSegs = doc.curves.filter((c) => OUTER.has(c.kind)).flatMap((c) => c.segments).filter((s) => s.length > 1);
-  const fixed = (c) => (c.kind === "medullary" ? -Infinity : OUTER.has(c.kind) ? Infinity : null);
-  let key, method;
-  if (z) { method = "centre"; key = (c) => { const p = sample(c); return p.reduce((a, q) => a + dist(q, z), 0) / p.length; }; }
-  else if (outerSegs.length) { method = "periosteum_distance"; key = (c) => { const p = sample(c);
-    return -p.reduce((a, q) => a + distToPolyline(q, outerSegs), 0) / p.length; }; }
-  else { method = "index"; const rank = { remodel_front: 0, mark: 1, label: 1, efs_inner: 2 };
-    key = (c) => rank[c.kind] * 1000 + (c.mark_index || c.label_index || 0); }
-  const k = new Map(bs.map((c) => [c.id, fixed(c) ?? key(c)]));
-  return { method, list: bs.sort((a, b) => k.get(a.id) - k.get(b.id) || (a.kind === "periosteum" ? -1 : b.kind === "periosteum" ? 1 : 0)) };
-}
-// Zones: the tissue just inside each boundary. Descriptors are stored on the zone's outer boundary (`zone`). The outer
-// edge counts once: its zone is stored on the periosteum if traced, otherwise on the broken edge.
-function zones(doc = S.doc) {
-  const { method, list } = orderedBoundaries(doc);
-  const outers = list.filter((c) => OUTER.has(c.kind)), rep = outers[0];
-  const L = list.filter((c) => !OUTER.has(c.kind)); if (rep) L.push(rep);
-  const out = [];
-  L.forEach((c, i) => { if (c.kind === "medullary") return; out.push({ inner: L[i - 1] || null, outer: c }); });
-  return { method, zones: out };
-}
-// Marks numbered by radial order (1 = innermost), except those the measurer numbered by hand. Branches take their
-// main mark's number.
+// ---------- mark numbers and centre (rules in geometry.js) ----------
+// One set of numbers for traced marks and transect crossings, 1 = innermost, except those typed by hand. Branches take
+// their main mark's number.
 function autoIndex(d = S.doc) {
-  const { method, list } = orderedBoundaries(d);
-  if (method !== "index") list.filter((c) => c.kind === "mark").forEach((c, i) => { if (c.index_auto !== false) c.mark_index = i + 1; });
-  for (const c of d.curves) if (c.kind === "mark" && c.branch_of) { const p = d.curves.find((x) => x.id === c.branch_of); if (p) c.mark_index = p.mark_index; }
+  const { method, list } = orderedBoundaries(d), groups = linkMarks(d, list, cortexRing(d)), by = new Map(d.curves.map((c) => [c.id, c]));
+  groups.forEach((g, i) => { if (method !== "index") for (const id of g.traces) { const c = by.get(id); if (c.index_auto !== false) c.mark_index = i + 1; }
+    for (const [id, n] of g.cross) { const x = markCrossings(by.get(id))[n]; x._idx = x.index_auto === false ? x.mark_index : i + 1; } });
+  for (const c of d.curves) if (c.kind === "mark" && c.branch_of) { const p = by.get(c.branch_of); if (p) c.mark_index = p.mark_index; }
+}
+const numbering = (d = S.doc) => JSON.stringify([d.centre, d.curves.map((c) => (c.kind === "transect" ? markCrossings(c).map((x) => x._idx) : c.mark_index))]);
+// The centre follows the outline until the measurer clicks one or chooses none.
+function autoCentre(d = S.doc) {
+  if (!d.centre_auto) return; const r = fitCentre(d); S.centreErr = r.err || null;
+  d.centre = r.err ? null : rnd(r.c); d.centre_method = r.err ? null : "fitted"; d.centre_fit = r.err ? null : r.fit;
 }
 
-// Centre from the outer edge: centroid of the outline if it closes (>= 330 degrees), else a least-squares circle
-// fitted to the arc (refused under 90 degrees).
-function circleFit(pts) {
-  const n = pts.length, mx = pts.reduce((a, p) => a + p[0], 0) / n, my = pts.reduce((a, p) => a + p[1], 0) / n;
-  let suu = 0, svv = 0, suv = 0, suuu = 0, svvv = 0, suvv = 0, svuu = 0;
-  for (const p of pts) { const u = p[0] - mx, v = p[1] - my; suu += u * u; svv += v * v; suv += u * v; suuu += u * u * u; svvv += v * v * v; suvv += u * v * v; svuu += v * u * u; }
-  const det = suu * svv - suv * suv; if (Math.abs(det) < 1e-9) return null;
-  const b1 = (suuu + suvv) / 2, b2 = (svvv + svuu) / 2, uc = (b1 * svv - b2 * suv) / det, vc = (suu * b2 - suv * b1) / det;
-  const c = [mx + uc, my + vc], r = Math.sqrt(uc * uc + vc * vc + (suu + svv) / n);
-  return { c, r, rms: Math.sqrt(pts.reduce((a, p) => a + (dist(p, c) - r) ** 2, 0) / n) };
-}
-// Uses the periosteum alone when it spans 90 degrees or more: broken edges often run radially (cracks) and would bias it.
-function fitCentre(d = S.doc) {
-  const ptsOf = (kinds) => d.curves.filter((c) => kinds.includes(c.kind)).flatMap((c) => segsOf(c, d).flatMap((s) => resample(s, 3)));
-  let pts = ptsOf(["periosteum"]), cf = pts.length >= 8 ? circleFit(pts) : null;
-  if (!cf || coverageOf(pts, cf.c).filter(Boolean).length * 5 < 90) { pts = ptsOf(["periosteum", "broken_edge"]); cf = pts.length >= 8 ? circleFit(pts) : null; }
-  if (pts.length < 8) return { err: "No outer edge" };
-  if (!cf) return { err: "No fit" };
-  const cov = coverageOf(pts, cf.c).filter(Boolean).length * 5;
-  if (cov < 90) return { err: `Arc ${cov}° (< 90°)` };
-  if (cov >= 330) {
-    const ring = [...pts].sort((a, b) => angle(a, cf.c) - angle(b, cf.c)); let A = 0, cx = 0, cy = 0;
-    for (let i = 0; i < ring.length; i++) { const p = ring[i], q = ring[(i + 1) % ring.length], x = p[0] * q[1] - q[0] * p[1]; A += x; cx += (p[0] + q[0]) * x; cy += (p[1] + q[1]) * x; }
-    if (Math.abs(A) > 1) return { c: [cx / (3 * A), cy / (3 * A)], fit: { method: "outline_centroid", arc_deg: cov, rms_px: +cf.rms.toFixed(2) } };
-  }
-  // A partial arc that is not close to circular (flattened ribs, crushed sections) gives a centre that means nothing.
-  // On short arcs even a modest misfit throws the centre far off; long elliptical arcs misfit more but stay usable.
-  const rel = cf.rms / cf.r;
-  if (rel > (cov < 240 ? 0.05 : 0.15)) return { err: `Not circular (rms ${(100 * rel).toFixed(0)}% of radius)` };
-  return { c: cf.c, fit: { method: "circle_fit", arc_deg: cov, rms_px: +cf.rms.toFixed(2), rms_rel: +rel.toFixed(4) } };
-}
-
-// Transect crossings, outer end first, with mark numbers (1 = innermost mark crossing on this transect).
-function crossings(c) {
-  const xs = c.crossings || []; xs.sort((a, b) => a.t - b.t);
-  const marks = xs.filter((x) => x.kind === "mark"); let n = 0;
-  for (let i = marks.length - 1; i >= 0; i--) { n++; marks[i]._idx = marks[i].index_auto === false ? marks[i].mark_index : n; }
-  return xs;
-}
-function project(p, a, b) { const dx = b[0] - a[0], dy = b[1] - a[1], L2 = dx * dx + dy * dy;
-  const t = L2 ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / L2)) : 0; return { t, p: [a[0] + t * dx, a[1] + t * dy] }; }
+// Transect crossings, outer end first. Their mark numbers (_idx) are set by autoIndex.
+const crossings = (c) => (c.crossings || (c.crossings = [])).sort((a, b) => a.t - b.t);
 function nearestKind(p, kinds) { const tol = 15 * upp(); let best = null, bd = tol;
   for (const c of S.doc.curves) if (kinds.includes(c.kind)) { const dd = distToPolyline(p, c.segments); if (dd < bd) { bd = dd; best = c.kind; } }
   return best; }
@@ -621,17 +534,83 @@ $("padFit").addEventListener("click", fit);
 $("padSwap").addEventListener("click", swapLight);
 $("padAdjust").addEventListener("click", () => { $("adjust").hidden = !$("adjust").hidden; });
 
-function addVertex(p) {
+// Which way each kind of line is followed between clicks (assist): along a dark or bright line, or along a boundary.
+const FOLLOW = { mark: "line", label: "line", efs_inner: "line", periosteum: "edge", broken_edge: "edge", medullary: "edge" };
+function followed(c, a, b) {
+  if (!S.assist.on || !S.assist.snap || !FOLLOW[c.kind]) return null;
+  const T = S.comp && S.blend > 0.5 ? S.doc.setup.companion.transform : null, line = FOLLOW[c.kind] === "line";       // on the picture that is showing
+  if (!T) return HPix.follow(S.img.pix, a, b, { kind: FOLLOW[c.kind], ring: line ? cortexRing(S.doc) : null });
+  const [p, q, tx, ty] = T, n = p * p + q * q, inv = ([x, y]) => [(p * (x - tx) + q * (y - ty)) / n, (-q * (x - tx) + p * (y - ty)) / n];
+  const back = ([x, y]) => [p * x - q * y + tx, q * x + p * y + ty], r = HPix.follow(S.comp.pix, inv(a), inv(b), { kind: FOLLOW[c.kind] }); return { a: back(r.a), b: back(r.b), between: r.between.map(back) };
+}
+function addVertex(p, via) {
   const c = curve(S.active.curveId); pushUndo();
   if (S.active.seg == null) { c.segments.push([]); S.active.seg = c.segments.length - 1; }
-  c.segments[S.active.seg].push(rnd(p));
+  const sg = c.segments[S.active.seg], r = sg.length ? followed(c, sg[sg.length - 1], p) : null, mid = r ? r.between.map(rnd) : [], q = rnd(r ? r.b : p);
+  if (r && sg.length === 1) sg[0] = rnd(r.a);                        // the first click of a piece moves onto the line too
+  sg.push(...mid, q); S.added.push({ id: c.id, len: sg.length, n: mid.length + 1 });
+  const how = c.how || (c.how = { clicks: 0 }); how.clicks++; if (mid.length) how.followed = (how.followed || 0) + 1; if (via) how[via] = (how[via] || 0) + 1; if (S.local && !via) how.local_contrast = (how.local_contrast || 0) + 1;
   renderAll(); renderPanels();
 }
+// Assist: outline and marrow cavity from a plain background, then stretches of it turned into broken edge ("break") or taken
+// out ("cut", to be traced again) by two clicks.
+function draftOutline() {
+  const r = HPix.draftOutline(S.img.pix); if (!r.outer) { status("No plain background"); return; }
+  pushUndo(); let n = 0;
+  for (const [kind, ring] of [["periosteum", r.outer], ["medullary", r.cavity]]) { if (!ring || S.doc.curves.some((c) => c.kind === kind && hasPts(c))) continue;
+    const { bone, cut } = kind === "periosteum" ? atBorder(ring.map(rnd)) : { bone: [[...ring, ring[0]].map(rnd)], cut: [] }; S.doc.curves = S.doc.curves.filter((c) => c.kind !== kind); S.doc.curves.push({ id: uid(), kind, segments: bone, how: { clicks: 0, draft: true } }); n++;
+    if (cut.length) { let b = S.doc.curves.find((c) => c.kind === "broken_edge"); if (!b) S.doc.curves.push(b = { id: uid(), kind: "broken_edge", segments: [], how: { clicks: 0, draft: true } }); b.segments.push(...cut); } }
+  if (!n) S.undo.pop(); status(n ? "Drafted" : "Already traced"); renderAll(); renderPanels();
+}
+// A drafted ring in pieces: where the bone runs out of the picture, the outline follows the picture's border and is no surface.
+// Photographs often have a thin margin, so a dead straight stretch along and near the border counts too.
+function atBorder(ring) {
+  const M = Math.max(S.img.w, S.img.h), n = ring.length, at = 1.6 * Math.max(1, M / 1400), off = ([x, y]) => [Math.min(x, S.img.w - x), Math.min(y, S.img.h - y)], edge = ring.map((p, i) => { const q = ring[(i + 1) % n], L = dist(p, q), [a, b] = [off(p), off(q)];
+    // on the border itself; or straight for longer than the top of a round bone looks straight (about 7% of the picture)
+    return [0, 1].some((k) => (Math.max(a[k], b[k]) <= at && L > 0.02 * M) || (Math.max(a[k], b[k]) < 0.03 * M && L > 0.1 * M && Math.abs(p[k] - q[k]) < 0.012 * L)); });
+  if (!edge.some(Boolean)) return { bone: [[...ring, ring[0]]], cut: [] };
+  for (let i = 0; i < n; i++) if (edge[i] && !edge[(i + 1) % n]) { let k = 1, L = 0; while (k <= n && !edge[(i + k) % n]) { L += dist(ring[(i + k) % n], ring[(i + k + 1) % n]); k++; } if (L < 0.02 * M) for (let j = 1; j < k; j++) edge[(i + j) % n] = true; }      // slivers between two cuts
+  const bone = [], cut = [], from = edge.findIndex((e, i) => e && !edge[(i + n - 1) % n]); if (from < 0) return { bone: [], cut: [[...ring, ring[0]]] };
+  for (let k = 0, run = null; k <= n; k++) { const i = (from + k) % n; if (k === n || !run || edge[i] !== run.e) { if (run) (run.e ? cut : bone).push([...run.p, ring[i]]); if (k === n) break; run = { e: edge[i], p: [ring[i]] }; } else run.p.push(ring[i]); }
+  return { bone, cut };
+}
+function breakClick(p, cut) {
+  let c = null, hit = null; for (const x of S.doc.curves) if (cut ? ["periosteum", "broken_edge", "medullary"].includes(x.kind) : x.kind === "periosteum")
+    x.segments.forEach((sg, si) => { for (let i = 1; i < sg.length; i++) { const r = project(p, sg[i - 1], sg[i]), d = dist(p, r.p); if (!hit || d < hit.d) { hit = { d, si, i, q: rnd(r.p), id: x.id }; c = x; } } });
+  if (!hit || hit.d > 25 * upp()) { status("Not on a line"); return; } const a = S.breakAt; if (!a || a.si !== hit.si || a.id !== hit.id) { S.breakAt = hit; updateHint(); renderAll(); return; }
+  const sg = c.segments[a.si], [x, y] = a.i < hit.i || (a.i === hit.i && dist(sg[a.i - 1], a.q) <= dist(sg[a.i - 1], hit.q)) ? [a, hit] : [hit, a], inner = [x.q, ...sg.slice(x.i, y.i), y.q], head = [...sg.slice(0, x.i), x.q], tail = [y.q, ...sg.slice(y.i)];
+  pushUndo(); const L = (s) => s.reduce((t, q, i) => (i ? t + dist(s[i - 1], q) : 0), 0), closed = dist(sg[0], sg[sg.length - 1]) < 0.02 * L(sg), round = [...tail, ...head.slice(1)];   // on a ring the shorter way round is the broken one
+  const [lost, kept] = closed && L(round) < L(inner) ? [round, [inner]] : [inner, closed ? [round] : [head, tail]];
+  c.segments.splice(a.si, 1, ...kept.filter((s) => s.length > 1 && L(s) > 0)); if (cut) { S.breakAt = null; updateHint(); renderAll(); renderPanels(); return; } let b = S.doc.curves.find((k) => k.kind === "broken_edge"); if (!b) S.doc.curves.push(b = { id: uid(), kind: "broken_edge", segments: [] });
+  b.segments.push(lost); if (c.how) b.how = Object.assign({ clicks: 0 }, c.how, { clicks: ((b.how || {}).clicks || 0) + 2 }); S.breakAt = null; updateHint(); renderAll(); renderPanels();
+}
+// Assist: the most likely scale bar; again for the next one.
+function findBar() {
+  if (S.bars == null || S.barsOf !== S.img.key) { S.bars = HPix.findBars(S.img.pix); S.barsOf = S.img.key; S.barAt = -1; } if (!S.bars.length) { status("No bar found"); return; }
+  S.barAt = (S.barAt + 1) % S.bars.length; const b = S.bars[S.barAt], prev = S.doc.calibration || {}, guess = parseScale(S.doc.task.scale_value); pushUndo();
+  S.doc.calibration = { p1: rnd(b.p1), p2: rnd(b.p2), length: prev.length || guess.length || null, unit: prev.unit || guess.unit || "mm", found: true }; delete S.doc.steps.scale; S.doc.flags.no_scale = false;
+  const w = Math.min(S.img.w * 1.04, 4 * dist(b.p1, b.p2)), hh = w * S.view.h / S.view.w; S.view = { x: (b.p1[0] + b.p2[0] - w) / 2, y: b.p1[1] - hh / 2, w, h: hh }; setView(); renderPanels(); status(`Bar ${S.barAt + 1} of ${S.bars.length}${b.cut ? " · at the picture edge" : ""}`);
+}
+// A transect from its two ends, or (assist, unrolled view) straight across the cortex at one point.
+function newTransect(a, b, how) {
+  pushUndo(); const z = S.doc.centre, c = { id: uid(), kind: "transect", segments: [[a, b]], crossings: [], ends: { outer: nearestKind(a, ["periosteum", "broken_edge"]) || "unclear",
+    inner: nearestKind(b, ["medullary", "remodel_front"]) || (z && dist(b, z) < 20 * upp() ? "centre" : "unclear") } };
+  if (how) c.how = how; S.doc.curves.push(c); S.tStart = null; S.tool = "cross"; S.activeT = c.id; S.current = c.id; updateHint(); renderAll(); renderPanels();
+}
+function transectAcross(L, u) {
+  const e = laneEnds(L, u); if (!e) return; let [a, b] = e; const lost = segmentCuts(a, b, S.doc.curves.filter((c) => c.kind === "broken_edge").flatMap((c) => c.segments)).filter((t) => t > 0 && t < 1);
+  if (L.ring && lost.length) { const t = Math.min(...lost); a = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]; }        // start where the bone starts, not at the restored surface
+  newTransect(rnd(a), rnd(b), { across: true });
+}
+function addCrossing(p, via) { const c = curve(S.activeT), [a, b] = c.segments[0], pr = project(p, a, b); pushUndo();
+  if (S.assist.on && S.assist.snap && !(S.comp && S.blend > 0.5)) { const t = HPix.crossingNear(S.img.pix, a, b, pr.t, Math.min(0.012 * dist(a, b), 8 * upp())); if (t !== pr.t) { pr.t = t; pr.p = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]; c.how = Object.assign(c.how || {}, { snapped: ((c.how || {}).snapped || 0) + 1 }); } }
+  const x = { p: rnd(pr.p), t: +pr.t.toFixed(5), kind: "mark", index_auto: true, mark_index: null }; if (via) x.via = via; c.crossings.push(x); renderAll(); renderPanels(); }
 function removeLastVertex() {
   if (S.tool === "cross" && S.activeT) { const c = curve(S.activeT); if (c && c.crossings.length) { pushUndo(); c.crossings.pop(); renderAll(); renderPanels(); } return; }
   if (!S.active) return; const c = curve(S.active.curveId); if (!c || !c.segments.length) return;
   pushUndo(); const si = S.active.seg == null ? c.segments.length - 1 : S.active.seg; const sg = c.segments[si];
-  sg.pop(); if (!sg.length) { c.segments.splice(si, 1); S.active.seg = null; } else S.active.seg = si;
+  const last = S.added.pop(), n = last && last.id === c.id && last.len === sg.length ? last.n : 1;       // a followed stretch goes back to the click before it
+  sg.splice(-n, n); if (!sg.length) { c.segments.splice(si, 1); S.active.seg = null; } else S.active.seg = si;
   renderAll(); renderPanels();
 }
 
@@ -664,24 +643,19 @@ svg.addEventListener("pointerdown", (ev) => {
       const inp = $("calLen"); if (inp && !S.doc.calibration.length) inp.focus(); }
     return;
   }
-  if (S.tool === "centre") { pushUndo(); S.doc.centre = rnd(p); S.doc.centre_method = "clicked"; S.doc.centre_fit = null; S.doc.flags.no_centre = false;
+  if (S.tool === "centre") { pushUndo(); S.doc.centre = rnd(p); S.doc.centre_auto = false; S.doc.centre_method = "clicked"; S.doc.centre_fit = null; S.doc.flags.no_centre = false;
     setTool("pan"); renderPanels(); return; }
   if (S.tool === "count") { pushUndo(); S.doc.lacunae.push(rnd(p)); renderAll(); renderPanels(); return; }
   if (S.tool === "ignore") { S.drag = { type: "box", a: p, b: p }; svg.setPointerCapture(ev.pointerId); return; }
   if (S.tool === "label") { for (const f of hooks.label) f(p, ev); return; }
   if (S.tool === "align") { alignClick(rnd(p)); return; }
   if (S.tool === "transect") {
-    if (!S.tStart) { S.tStart = rnd(p); updateHint(); renderAll(); return; }
-    pushUndo(); const a = S.tStart, b = rnd(p);
-    const c = { id: uid(), kind: "transect", segments: [[a, b]], crossings: [],
-      ends: { outer: nearestKind(a, ["periosteum", "broken_edge"]) || "unclear",
-              inner: nearestKind(b, ["medullary", "remodel_front"]) || (S.doc.centre && dist(b, S.doc.centre) < 20 * upp() ? "centre" : "unclear") } };
-    S.doc.curves.push(c); S.tStart = null; S.tool = "cross"; S.activeT = c.id; S.current = c.id; updateHint(); renderAll(); renderPanels(); return;
+    if (!S.tStart) { if (S.assist.on && S.doc.curves.some((c) => c.kind === "medullary" && hasPts(c))) { const Ls = lanes(S.doc), at = onLanes(Ls, p); if (at) return transectAcross(Ls[at.lane], at.u); }
+      S.tStart = rnd(p); updateHint(); renderAll(); return; }
+    newTransect(S.tStart, rnd(p)); return;
   }
-  if (S.tool === "cross" && S.activeT) {
-    const c = curve(S.activeT), [a, b] = c.segments[0], pr = project(p, a, b); pushUndo();
-    c.crossings.push({ p: rnd(pr.p), t: +pr.t.toFixed(5), kind: "mark", index_auto: true, mark_index: null }); renderAll(); renderPanels(); return;
-  }
+  if (S.tool === "break" || S.tool === "cut") { breakClick(p, S.tool === "cut"); return; }
+  if (S.tool === "cross" && S.activeT) { addCrossing(p); return; }
   if (S.tool === "trace" && S.active) addVertex(p);
 });
 svg.addEventListener("pointermove", (ev) => {
@@ -693,7 +667,7 @@ svg.addEventListener("pointermove", (ev) => {
   else if (S.drag.type === "vert") { S.drag.c.segments[S.drag.si][S.drag.vi] = rnd(p); renderAll(); }
   else if (S.drag.type === "box") { S.drag.b = p; renderAll(); }
   else if (S.drag.type === "handle") { const w = S.drag.which;
-    if (w === "centre") { S.doc.centre = rnd(p); S.doc.centre_method = "clicked"; S.doc.centre_fit = null; } else S.doc.calibration[w] = rnd(p); renderAll(); }
+    if (w === "centre") { S.doc.centre = rnd(p); S.doc.centre_auto = false; S.doc.centre_method = "clicked"; S.doc.centre_fit = null; } else S.doc.calibration[w] = rnd(p); renderAll(); }
 });
 const endDrag = () => {
   const d = S.drag;
@@ -717,6 +691,8 @@ document.addEventListener("keydown", (ev) => {
   else if (ev.key === "t" || ev.key === "T") openTag($("cards"));
   else if (ev.key === "n" || ev.key === "N") { goStep("marks"); newCurve("mark"); }
   else if (ev.key === "p" || ev.key === "P") swapLight();
+  else if (ev.key === "c" || ev.key === "C") setLocal(!S.local);
+  else if ((ev.key === "s" || ev.key === "S") && S.assist.on) { S.assist.snap = !S.assist.snap; store.set("hm:assist", S.assist); status(S.assist.snap ? "Snap on" : "Snap off"); renderPanels(); }
   else if (ev.key === "[") stepBy(-1);
   else if (ev.key === "]") stepBy(1);
   else if (ev.key.startsWith("Arrow")) { ev.preventDefault(); const st = ev.shiftKey ? 0.5 : 0.1;
@@ -760,7 +736,7 @@ function renderAll() {
   S.doc.lacunae.forEach((q, i) => el("circle", { cx: q[0], cy: q[1], r: r * 0.9, fill: "var(--c-lac)", stroke: "#000", "stroke-width": 0.6 * k,
     class: "lac", "data-i": i }, layerVerts));
   const cal = S.doc.calibration;
-  if (cal && cal.p1 && cal.p2) {
+  if (cal && cal.p1 && cal.p2 && !cal.same_as) {
     el("line", { x1: cal.p1[0], y1: cal.p1[1], x2: cal.p2[0], y2: cal.p2[1], stroke: "var(--c-scale)", "stroke-width": 2 * k }, layerShapes);
     for (const w of ["p1", "p2"]) el("circle", { cx: cal[w][0], cy: cal[w][1], r: r * 1.2, fill: "var(--c-scale)", stroke: "#000",
       "stroke-width": 0.8 * k, "data-handle": w, class: "handle" }, layerVerts);
@@ -768,6 +744,7 @@ function renderAll() {
   if (S.drag && S.drag.type === "box") { const { a, b } = S.drag;
     el("rect", { x: Math.min(a[0], b[0]), y: Math.min(a[1], b[1]), width: Math.abs(b[0] - a[0]), height: Math.abs(b[1] - a[1]),
       fill: "rgba(0,0,0,.35)", stroke: "var(--c-ignore)", "stroke-width": 1.5 * k, "stroke-dasharray": `${6 * k} ${4 * k}` }, layerShapes); }
+  if (S.breakAt) el("circle", { cx: S.breakAt.q[0], cy: S.breakAt.q[1], r: r * 1.4, fill: "var(--c-broken)", stroke: "#000", "stroke-width": 0.8 * k }, layerVerts);
   if (S.scaleClick) el("circle", { cx: S.scaleClick[0], cy: S.scaleClick[1], r: r * 1.2, fill: "var(--c-scale)" }, layerVerts);
   if (S.tStart) { el("circle", { cx: S.tStart[0], cy: S.tStart[1], r: r * 1.2, fill: "var(--c-transect)" }, layerVerts);
     if (S.rubber) el("line", { x1: S.tStart[0], y1: S.tStart[1], x2: S.rubber[0], y2: S.rubber[1], stroke: "var(--c-transect)", "stroke-width": 1.5 * k,
@@ -809,7 +786,7 @@ function stepState(id, d = S.doc) {
   const done = {
     image: () => d.setup.view && d.setup.light,
     scale: () => pxPerUnit(d),
-    outline: () => d.curves.some((c) => OUTER.has(c.kind) && hasPts(c)) && (d.centre || d.flags.no_centre),
+    outline: () => d.curves.some((c) => OUTER.has(c.kind) && hasPts(c)),
     marks: () => d.curves.some((c) => c.kind === "mark" && hasPts(c)) || d.curves.some((c) => c.kind === "transect" && c.crossings.length) || d.counts.visible_marks != null,
     tissue: () => { const zs = zones(d).zones; const ctx = { polarized: isPolarized(d) };
       return zs.length ? zs.every((z) => zoneDone(z.outer.zone, ctx)) : zoneDone(d.field, ctx); },
@@ -820,7 +797,7 @@ function stepState(id, d = S.doc) {
   return done ? "done" : "todo";
 }
 function firstOpenStep() { const s = STEPS.find((x) => x.id !== "more" && stepState(x.id) === "todo"); return s ? s.id : "export"; }
-function goStep(id) { if (S.step === id) return; S.step = id; closePop(); if (["trace", "transect", "cross", "scale", "centre"].includes(S.tool)) setTool("pan");
+function goStep(id) { if (S.step === id) return; S.step = id; closePop(); if (["trace", "transect", "cross", "scale", "centre", "break", "cut"].includes(S.tool)) setTool("pan");
   renderPanels(); $("cards").scrollTop = 0; }
 function stepBy(n) { const ids = STEPS.map((s) => s.id).filter((id) => applies(id)); let i = ids.indexOf(S.step) + n;
   if (i >= 0 && i < ids.length) goStep(ids[i]); }
@@ -846,7 +823,7 @@ function renderIdent() {
 }
 function renderPanels() {
   if (!S.doc) return;
-  autoIndex();
+  const was = numbering(); autoCentre(); autoIndex(); if (numbering() !== was) renderAll();      // numbers and centre are drawn too
   renderRail(); renderIdent();
   document.querySelectorAll(".card").forEach((c) => c.classList.toggle("on", c.dataset.step === S.step));
   const body = $("body-" + S.step); body.innerHTML = "";
@@ -863,7 +840,6 @@ function skipBar(s) {
     h("button", { class: "link", onclick: () => { delete S.doc.steps[s.id]; if (s.id === "scale") S.doc.flags.no_scale = false; touch(); renderPanels(); } }, "Undo"));
   const sel = h("select", { onchange: (e) => { if (!e.target.value) return; S.doc.steps[s.id] = { status: "skipped", reason: e.target.value };
     if (s.id === "scale") S.doc.flags.no_scale = true;
-    if (s.id === "outline" && !S.doc.centre) S.doc.flags.no_centre = true;
     touch(); stepBy(1); renderPanels(); } }, h("option", { value: "" }, "—"));
   for (const r of s.reasons) sel.append(h("option", { value: r }, r));
   return h("div", { class: "skipbar" }, "Skip: ", sel);
@@ -888,12 +864,12 @@ const STEP_BODY = {
     const d = S.doc, su = d.setup, re = () => { touch(); renderPanels(); };
     if (d.task.caption) b.append(h("details", { class: "fold" }, h("summary", {}, "Caption"), h("div", { class: "small" }, d.task.caption)));
     b.append(question("View", null, su.view,
-      choices(VIEWS, su.view, (v) => { su.view = v; if (v !== "unusable") delete d.steps.image; re(); }, { unclear: false })));
+      choices(VIEWS, su.view, (v) => { if (!v) return; su.view = v; if (v !== "unusable") delete d.steps.image; re(); }, { unclear: false })));
     if (su.view === "unusable") b.append(h("div", { class: "row" },
       h("input", { value: (d.steps.image && d.steps.image.reason) || "", placeholder: "why",
         onchange: (e) => { d.steps.image = { status: "skipped", reason: e.target.value || "unusable" }; touch(); } })));
     b.append(question("Light", null,
-      su.light, choices(LIGHTS, su.light, (v) => { su.light = v; re(); }, { unclear: false })));
+      su.light, choices(LIGHTS, su.light, (v) => { if (!v) return; su.light = v; re(); }, { unclear: false })));
     // other-light image
     const others = S.tasks.filter((t) => t.file !== d.image.file && !t._missing);
     const comp = su.companion;
@@ -924,7 +900,12 @@ const STEP_BODY = {
   scale(b) {
     const d = S.doc, c = d.calibration;
     b.append(h("div", { class: "tools" }, h("button", { class: S.tool === "scale" ? "active primary" : "primary", onclick: () => setTool(S.tool === "scale" ? "pan" : "scale") },
-      c ? "Redo" : "Scale bar")));
+      c ? "Redo" : "Scale bar"),
+      S.assist.on ? h("button", { onclick: findBar }, "Find") : null));
+    const others = S.tasks.filter((t) => t.figure_id !== d.task.figure_id && store.get(keyScale(t.figure_id)));        // panels of one figure often share a bar
+    if (others.length) { const sel = h("select", { "aria-label": "Same as", onchange: (e) => { const from = e.target.value, k = from && store.get(keyScale(from)); if (!k) return; pushUndo(); d.calibration = Object.assign({}, k, { same_as: from });
+        delete d.steps.scale; d.flags.no_scale = false; touch(); renderAll(); renderPanels(); } }, h("option", { value: "" }, "—"));
+      for (const t of others) sel.append(h("option", { value: t.figure_id, selected: !!c && c.same_as === t.figure_id }, t.figure_id)); b.append(h("div", { class: "row" }, "Same as ", sel)); }
     if (c) {
       const un = h("select", { onchange: (e) => { c.unit = e.target.value; touch(); renderPanels(); } });
       for (const u of ["um", "mm", "cm"]) un.append(h("option", { value: u, selected: c.unit === u }, u === "um" ? "µm" : u));
@@ -936,6 +917,9 @@ const STEP_BODY = {
   },
   outline(b) {
     const d = S.doc, re = () => { touch(); renderPanels(); };
+    if (S.assist.on) b.append(h("div", { class: "tools" }, h("button", { onclick: draftOutline }, "Draft"),
+      h("button", { class: S.tool === "break" ? "active" : "", disabled: !d.curves.some((c) => c.kind === "periosteum" && hasPts(c)), onclick: () => { setTool(S.tool === "break" ? "pan" : "break"); renderPanels(); } }, "Break"),
+      h("button", { class: S.tool === "cut" ? "active" : "", disabled: !d.curves.some((c) => ["periosteum", "broken_edge", "medullary"].includes(c.kind) && hasPts(c)), onclick: () => { setTool(S.tool === "cut" ? "pan" : "cut"); renderPanels(); } }, "Cut"), snapBox()));
     b.append(h("div", { class: "sub" }, "Outer"),
       h("div", { class: "tools" }, kindButton("periosteum"), kindButton("broken_edge")));
     b.append(h("div", { class: "sub" }, "Inner"),
@@ -944,11 +928,10 @@ const STEP_BODY = {
     b.append(h("div", { class: "sub" }, "Centre"));
     const fitted = d.centre_method === "fitted", f = d.centre_fit;
     b.append(h("div", { class: "tools" },
+      h("button", { class: d.centre_auto ? "active" : "", onclick: () => { pushUndo(); d.centre_auto = true; d.flags.no_centre = false; re(); } }, "Auto"),
       h("button", { class: d.centre_method === "clicked" ? "active" : "", onclick: () => setTool("centre") }, "Click"),
-      h("button", { class: fitted ? "active" : "", onclick: () => { const r = fitCentre(); if (r.err) { status(r.err, true); return; }
-        pushUndo(); d.centre = rnd(r.c); d.centre_method = "fitted"; d.centre_fit = r.fit; d.flags.no_centre = false; re(); } }, "Fit"),
-      h("button", { class: d.flags.no_centre ? "active" : "", onclick: () => { pushUndo(); d.centre = null; d.centre_method = null; d.centre_fit = null; d.flags.no_centre = true; re(); } }, "None")));
-    b.append(h("div", { class: "small muted" }, d.centre ? (fitted ? `${f.method === "outline_centroid" ? "centroid" : "circle"} · ${f.arc_deg}°` : "clicked") : d.flags.no_centre ? "" : "—"));
+      h("button", { class: d.flags.no_centre ? "active" : "", onclick: () => { pushUndo(); d.centre_auto = false; d.centre = null; d.centre_method = null; d.centre_fit = null; d.flags.no_centre = true; re(); } }, "None")));
+    b.append(h("div", { class: "small muted" }, d.centre ? (fitted && f ? `${f.method === "outline_centroid" ? "centroid" : "circle"} · ${f.arc_deg}°` : "clicked") : d.centre_auto && S.centreErr && d.curves.some((c) => OUTER.has(c.kind)) ? S.centreErr : ""));
     b.append(h("div", { class: "sub" }, "Section"));
     const g = h("div", { class: "grid2" });
     for (const [k, lab, opts] of SECTION_FIELDS) {
@@ -964,11 +947,11 @@ const STEP_BODY = {
     if ((su.marks_mode || "trace") === "trace") {
       b.append(h("div", { class: "tools" }, kindButton("mark", () => newCurve("mark"), "Mark"), h("kbd", {}, "N"),
           su.light === "fluorescence" || (su.companion && su.companion.light === "fluorescence") ? kindButton("label", () => newCurve("label"), "Label") : null,
-          kindButton("efs_inner", () => traceKind("efs_inner"), "EFS base")));
+          kindButton("efs_inner", () => traceKind("efs_inner"), "EFS base"), S.assist.on ? snapBox() : null));
       b.append(curveList(["mark", "label", "efs_inner"]));
     } else {
       b.append(h("div", { class: "tools" }, h("button", { class: S.tool === "transect" ? "active primary" : "primary", onclick: () => setTool("transect") }, "New"),
-          S.tool === "cross" ? h("button", { onclick: () => setTool("pan") }, "Done") : null));
+          S.tool === "cross" ? h("button", { onclick: () => setTool("pan") }, "Done") : null, S.assist.on ? snapBox() : null));
       b.append(curveList(["transect"]));
     }
     b.append(h("div", { class: "sub" }, "Count"));
@@ -998,8 +981,8 @@ const STEP_BODY = {
         h("div", { class: "zhead", onclick: () => { S.openZone = open ? null : z.outer.id; renderPanels(); } },
           h("span", { class: "zname" }, (ok ? "✓ " : "") + name), h("span", { class: "detail" }, ok ? "" : zd && zd.obs && Object.keys(zd.obs).length ? "…" : "")));
       if (open) { z.outer.zone = z.outer.zone || { obs: {} }; z.outer.zone.obs = z.outer.zone.obs || {};
-        const innerZ = list[i + 1] && list[i + 1].outer.zone;
-        card.append(h("div", { class: "zbody" }, zoneQuestions(z.outer.zone, ctx, { innerZ, all: list, next: list[i + 1] }))); }
+        const innerZ = list[i + 1] && list[i + 1].outer.zone, outerZ = list[i - 1] && list[i - 1].outer.zone;
+        card.append(h("div", { class: "zbody" }, zoneQuestions(z.outer.zone, ctx, { innerZ, outerZ, all: list, next: list[i + 1] }))); }
       b.append(card);
     });
   },
@@ -1038,6 +1021,9 @@ const STEP_BODY = {
   },
 };
 
+const snapBox = () => h("label", { class: "chk" }, h("input", { type: "checkbox", checked: S.assist.snap, onchange: (e) => { S.assist.snap = e.target.checked; store.set("hm:assist", S.assist); } }), "Snap", h("kbd", {}, "S"));
+function setAssist(on) { S.assist.on = on; store.set("hm:assist", S.assist); $("btnAssist").classList.toggle("active", on); if (S.tool === "break" || S.tool === "cut") setTool("pan"); renderPanels(); }
+
 function zoneQuestions(zone, ctx, nav) {
   zone.obs = zone.obs || {}; const o = zone.obs;
   const wrap = h("div", {});
@@ -1054,6 +1040,7 @@ function zoneQuestions(zone, ctx, nav) {
   if (nav) {
     const copy = (src, dst) => { dst.obs = JSON.parse(JSON.stringify(src.obs || {})); Object.assign(dst, HG.interpretZone(dst.obs, ctx)); };
     wrap.append(h("div", { class: "tools" },
+      h("button", { disabled: !(nav.outerZ && nav.outerZ.obs && Object.keys(nav.outerZ.obs).length), onclick: () => { copy(nav.outerZ, zone); re(); } }, "= outer"),
       h("button", { disabled: !(nav.innerZ && nav.innerZ.obs && Object.keys(nav.innerZ.obs).length), 
         onclick: () => { copy(nav.innerZ, zone); re(); } }, "= inner"),
       h("button", { disabled: !HG.complete(o, ctx),
@@ -1103,6 +1090,11 @@ function parseScale(s) { if (!s) return {}; const m = String(s).match(/([\d.]+)\
 $("measurer").addEventListener("input", () => { store.set("hm:measurer", $("measurer").value.trim()); if (S.doc) { S.doc.measurer = $("measurer").value.trim() || null; if (S.step === "export") renderPanels(); } });
 
 // ---------- validation ----------
+// Is the periosteum traced along the marrow side? True when it lies closer than the medullary margin to the middle of the cavity.
+function outerInside(d) {
+  const [p, m] = ["periosteum", "medullary"].map((k) => window.HGeo.fine(window.HGeo.pieces(d, k))); if (p.length < 3 || m.length < 3 || !window.HGeo.isWhole(d)) return false;
+  const z = window.HGeo.loop(m).z, r = (v) => window.HGeo.mean(v.map((q) => dist(q, z))); return coverageOf(m, z).filter(Boolean).length > 48 && r(p) < r(m);
+}
 function validate() {
   const d = S.doc, err = [], warn = [], E = (msg, step) => err.push({ msg, step }), W = (msg, step) => warn.push({ msg, step });
   if (!$("measurer").value.trim()) E("Measurer ID");
@@ -1117,7 +1109,6 @@ function validate() {
   if (applies("outline")) {
     if (!skipped("outline")) {
       if (!d.curves.some((x) => OUTER.has(x.kind) && hasPts(x))) W("Outer edge", "outline");
-      if (!d.centre && !d.flags.no_centre) W("Centre", "outline");
       if (!d.section.position) W("Section position", "outline");
     }
     if (!skipped("marks") && stepState("marks") !== "done") W("Marks or count", "marks");
@@ -1127,6 +1118,8 @@ function validate() {
     if (dup.length) W(`Duplicate mark number: ${dup.join(", ")}`, "marks");
     const tr = marks.length + 0, cnt = d.counts.visible_marks;
     if (cnt != null && !d.counts.visible_at_least && cnt < tr) W(`Count ${cnt} < marks traced ${tr}`, "marks");
+    for (const t of d.curves) if (t.kind === "transect") { const n = markCrossings(t).map((x) => x._idx); if (n.some((v, i) => i && v >= n[i - 1])) W(`${curveName(t)}: numbers out of order`, "marks"); }
+    if (outerInside(d)) W("Periosteum inside medullary margin", "outline");
   }
   if (d.curves.some((x) => x.kind !== "transect" && !hasPts(x))) W("Line with no points");
   if (d.curves.some((x) => x.kind !== "transect" && x.segments.some((s) => s.length === 1))) W("Single-point segment");
@@ -1159,6 +1152,11 @@ function derive(d) {
     return { id: c.id, name: curveName(c), ends: c.ends, length: num(cv(dist(c.segments[0][0], c.segments[0][1]))),
       crossings: crossings(c).map((x, i) => ({ order_from_outer: i + 1, kind: x.kind, mark_index: x.kind === "mark" ? x._idx : null,
         dist_from_outer: num(cv(dist(x.p, a))), radius: z ? num(cv(dist(x.p, z))) : null })) }; });
+  const R = cortexRing(d), byNo = new Map(), at = (n) => { if (!byNo.has(n)) byNo.set(n, { c: [], x: [] }); return byNo.get(n); };
+  for (const c of d.curves) { if (c.kind === "mark" && !c.branch_of && hasPts(c) && c.mark_index != null) at(c.mark_index).c.push(c);
+    if (c.kind === "transect") for (const x of markCrossings(c)) if (x._idx != null) at(x._idx).x.push(x.p); }
+  const marks = [...byNo.entries()].sort((a, b) => a[0] - b[0]).map(([n, v]) => { const s = markSize(d, R, v.c, v.x);
+    return { mark_index: n, n_traced: v.c.length, n_crossings: v.x.length, cortex_share: num(s.share), circumference: s.circ == null ? null : num(cv(s.circ)), circumference_method: s.method }; });
   const zz = zones(d), ctx = { polarized: isPolarized(d) };
   const zoneRows = zz.zones.map((x, i) => Object.assign({ zone: i + 1, inner_id: x.inner ? x.inner.id : null, inner: x.inner ? curveName(x.inner) : null,
     outer_id: x.outer.id, outer: curveName(x.outer), complete: zoneDone(x.outer.zone, ctx) }, x.outer.zone || {}));
@@ -1169,7 +1167,7 @@ function derive(d) {
   const cover = (kind) => { if (!z) return null; const pts = d.curves.filter((c) => c.kind === kind).flatMap((c) => segsOf(c, d).flatMap((s) => resample(s, 2)));
     return pts.length > 1 ? coverageOf(pts, z).filter(Boolean).length * 5 : 0; };
   return { note: "Computed at export as a convenience. Analysis should recompute from the raw points.",
-    unit: u, px_per_unit: num(k), reference_for_zone_order: zz.method, curves, transects, zones: zoneRows, lacuna_counts: counts,
+    unit: u, px_per_unit: num(k), reference_for_zone_order: zz.method, curves, marks, transects, zones: zoneRows, lacuna_counts: counts,
     outer_edge: { periosteum_coverage_deg: cover("periosteum"), broken_edge_coverage_deg: cover("broken_edge"),
       surface_missing_deg: z && d.setup.view === "whole" ? 360 - cover("periosteum") : null },
     marks_traced: d.curves.filter((c) => c.kind === "mark" && !c.branch_of && hasPts(c)).length,
@@ -1193,7 +1191,8 @@ async function exportDoc() {
   for (const f of hooks.beforeExport) f(S.doc, base);
   for (const c of S.doc.curves) if (c.kind === "transect") crossings(c).forEach((x) => { if (x.kind === "mark") x.mark_index = x._idx; });
   const d = JSON.parse(JSON.stringify(S.doc, (key, val) => (key === "_idx" ? undefined : val)));
-  d.measurer = measurer; d.exported_at = at; d.validation_warnings = v.warn.map((x) => x.msg); d.rules_version = HG.RULES_VERSION;
+  if (S.assist.on) d.aids = Object.assign({}, d.aids, { assist: true });
+  d.tool_version = TOOL_VERSION; d.measurer = measurer; d.exported_at = at; d.validation_warnings = v.warn.map((x) => x.msg); d.rules_version = HG.RULES_VERSION;
   d.derived = deriveAll(S.doc);
   const where = await writeOut(base + ".json", JSON.stringify(d, null, 1), "application/json");
   for (const f of hooks.exportFiles) { const x = await f(S.doc, base); if (x) await writeOut(x.name, x.blob); }
@@ -1225,6 +1224,7 @@ $("btnExport").addEventListener("click", () => { if (S.doc) { goStep("export"); 
 $("btnNext").addEventListener("click", nextTask);
 $("btnPrev").addEventListener("click", () => { for (let i = S.idx - 1; i >= 0; i--) if (!S.tasks[i]._missing && !isCompanionTask(S.tasks[i])) return openTask(i); });
 $("btnUndo").addEventListener("click", undo);
+$("btnAssist").addEventListener("click", () => setAssist(!S.assist.on)); $("btnAssist").classList.toggle("active", S.assist.on);
 for (const id of ["btnOpen", "btnOpen2"]) $(id).addEventListener("click", openFolder);
 $("btnDrawer").addEventListener("click", () => { $("drawer").hidden = !$("drawer").hidden; onResize(); });
 
@@ -1262,7 +1262,8 @@ for (const id of ["btnDemo", "btnDemo2"]) $(id).addEventListener("click", demo);
 // ---------- API for features.js and scripted tests ----------
 window.HM = { S, $, h, el, svg, layerVerts, hooks, status, touch, uid, seg, row, showPop, closePop, pxPerUnit, KINDS, curveName,
   resample, angle, angular, dist, inPoly, toImg, upp, setView, zoomAt, setTool, renderAll, renderPanels,
-  zones, orderedBoundaries, fitCentre, autoIndex, validate, derive: deriveAll, migrate, goStep, openTask, loadFiles };
+  zones, orderedBoundaries, fitCentre, autoIndex, validate, derive: deriveAll, migrate, goStep, openTask, loadFiles,
+  store, used, curve, shortName, addVertex, addCrossing, transectAcross, onResize, paint, fit, loadExport };
 
 // ---------- start ----------
 $("ver").textContent = TOOL_VERSION;

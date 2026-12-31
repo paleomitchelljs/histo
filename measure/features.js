@@ -42,15 +42,12 @@ function fs(d = S.doc) {
   if (!st.light) st.light = /pol|xpl|cross|lambda/i.test(String((d.setup && d.setup.light) || d.task.light || "")) ? "xpl" : "ppl";
   return d.features;
 }
-const current = () => S.doc && S.img && F.px && F.url === S.img.url;
+const current = () => S.doc && S.img && F.px && F.url === S.img.key;
 
 // ---------- pixels ----------
 async function ensurePixels() {
   if (current()) return true;
-  const url = S.img.url, im = new Image(); im.src = url;
-  try { await im.decode(); } catch (e) { HM.status("Pixels unreadable"); return false; }
-  if (!S.img || S.img.url !== url) return false;
-  const w = im.naturalWidth, hh = im.naturalHeight, N = w * hh;
+  const url = S.img.key, im = S.img.pix.levels[0].bmp, w = im.width, hh = im.height, N = w * hh;
   const cv = document.createElement("canvas"); cv.width = w; cv.height = hh;
   const g = cv.getContext("2d", { willReadFrequently: true }); g.drawImage(im, 0, 0);
   const rgba = g.getImageData(0, 0, w, hh).data, L = new Float32Array(N);

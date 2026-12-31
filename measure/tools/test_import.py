@@ -4,9 +4,11 @@
 Builds exports from measure/fixtures/synthetic/truth.json by sampling the true ellipses (no browser needed):
 a complete section with a centre, the same section re-exported later (must supersede the first), a partial
 section traced over a 150-degree arc only, a wedge with no centre, a 0.1-schema draft with a paired double
-mark, and two 0.4 exports: an eroded section (periosteum over 200 degrees, broken edge over the rest, a
-remodelling front, a transect, an interval count, guided zone answers, an other-light image) and a close-up
-described as one field. Imports them into a temporary folder and compares circumferences with the true ellipse perimeters.
+mark, and 0.4 exports: an eroded section (periosteum over 200 degrees, broken edge over the rest, a
+remodelling front, a transect, an interval count, guided zone answers, an other-light image), a close-up
+described as one field, elongated bones with marks preserved on different sides (mark order), and the eroded
+section and a wedge without a centre (broken share). Imports them into a temporary folder and compares
+circumferences with the true ellipse perimeters.
 
 Usage: python3 measure/tools/test_import.py
 """
@@ -113,6 +115,37 @@ def main():
     cu.update(setup={"view": "detail", "light": "xpl"}, counts={}, field={"obs": {"canal_amount": "few", "canal_pattern": "dots",
               "prim_osteons": "no", "sec_osteons": "most", "matrix_xpl": "lam"}, "tissue": "secondary_haversian", "matrix": "lamellar"})
     docs["closeup"] = cu
+    # ---- mark order: a bone 2.4 times longer than wide, each mark preserved over part of the way round ----
+    def oval(name, arcs, centre, numbers):
+        """arcs: {fraction of the way out: (first, last degree)}, listed from the inside out; ids are m1, m2, ..."""
+        e = lambda f: {"cx": 900, "cy": 600, "rot": 0.4, "rx": 200 + 400 * f, "ry": 80 + 170 * f}
+        d = export(name, "A", "2026-01-01T00:00:00Z", schema="0.4")
+        d["curves"] = [{"id": "peri", "kind": "periosteum", "segments": [ell(e(1))]}, {"id": "med", "kind": "medullary", "segments": [ell(e(0))]}]
+        for i, (f, (a0, a1)) in enumerate(arcs.items()):
+            d["curves"].append({"id": f"m{i + 1}", "kind": "mark", "segments": [ell(e(f), math.radians(a0), math.radians(a1), n=20)],
+                                "mark_index": numbers[i], "index_auto": True, "branch_of": None})
+        d.update(setup={"view": "whole", "light": "plain"}, counts={}, centre=[900, 600] if centre else None)
+        return d
+    # the outer mark survives where the bone is narrow, so it is nearer the centre than the marks inside it
+    docs["oval"] = oval("oval", {0.35: (-60, 60), 0.65: (-50, 100), 0.9: (55, 130)}, True, [1, 3, 2])
+    # the outer mark survives where the cortex is thick, so it is deeper below the surface than the mark inside it
+    docs["oval_nc"] = oval("oval_nc", {0.4: (60, 120), 0.75: (60, 120), 0.8: (-30, 75)}, False, [1, 3, 2])
+    docs["oval_hand"] = oval("oval_hand", {0.35: (-60, 60), 0.65: (-50, 100), 0.9: (55, 130)}, True, [1, 7, 2])
+    docs["oval_hand"]["curves"][3]["index_auto"] = False              # typed by the measurer: must survive
+    # two marks traced along the same line for part of the way (2 px the wrong side of each other), clearly apart elsewhere
+    docs["oval_merge"] = oval("oval_merge", {0.35: (-60, 60), 0.6: (-80, 90), 0.75: (-80, 0)}, True, [1, 3, 2])
+    docs["oval_merge"]["curves"][4]["segments"].append(ell({"cx": 900, "cy": 600, "rot": 0.4, "rx": 438, "ry": 180}, math.radians(5), math.radians(90), n=12))
+    # ---- broken share without a centre ----
+    nc = json.loads(json.dumps(er)); nc["task"]["figure_id"] = "eroded_nc"; nc["centre"] = None
+    docs["eroded_nc"] = nc
+    we = export("wedge_sides", "A", "2026-01-01T00:00:00Z", centre=False, a0=0.2, a1=1.4, schema="0.4")
+    P, M = we["curves"][0]["segments"][0], we["curves"][1]["segments"][0]
+    we["curves"].append({"id": "sides", "kind": "broken_edge", "segments": [[P[0], M[0]], [P[-1], M[-1]]]})
+    we.update(setup={"view": "part", "light": "plain"}, counts={})
+    docs["wedge_sides"] = we
+    no = export("no_outline", "A", "2026-01-01T00:00:00Z", schema="0.4")
+    no["curves"] = no["curves"][1:]; no.update(setup={"view": "whole", "light": "plain"}, counts={})
+    docs["no_outline"] = no
     for name, d in docs.items():
         json.dump(d, open(os.path.join(src, f"{name}__A__x.json"), "w"))
     out = os.path.join(tmp, "out")
@@ -123,7 +156,8 @@ def main():
     check = lambda ok, msg: None if ok else fails.append(msg)
 
     k = T["px_per_mm"]
-    check(sorted(s["figure_id"] for s in S) == ["brokenmarks", "closeup", "eroded", "full", "old", "partial", "wedge"], "superseded export not dropped")
+    check(sorted(s["figure_id"] for s in S) == ["brokenmarks", "closeup", "eroded", "eroded_nc", "full", "no_outline", "old", "oval",
+                                                "oval_hand", "oval_merge", "oval_nc", "partial", "wedge", "wedge_sides"], "superseded export not dropped")
     full = [c for c in C if c["figure_id"] == "full"]
     errs = []
     for m in T["marks"] + [T["periosteum"]]:
@@ -192,6 +226,24 @@ def main():
     check(max(errs) < 1e-3, "transect radii wrong")
     cz = [z for z in Z if z["figure_id"] == "closeup"]
     check(len(cz) == 1 and cz[0]["outer_kind"] == "field" and cz[0]["tissue"] == "secondary_haversian", "close-up field zone missing")
+
+    # ---- mark order and broken share ----
+    sec = {s["figure_id"]: s for s in S}
+    for fid, want in (("oval", ["1", "2", "3"]), ("oval_nc", ["1", "2", "3"]), ("oval_merge", ["1", "2", "3"]),
+                      ("oval_hand", ["1", "7", "3"])):
+        mk = {c["curve_id"]: c for c in C if c["figure_id"] == fid and c["kind"] == "mark"}
+        ids = sorted(mk, key=lambda i: int(mk[i]["radial_rank"]))
+        check(ids == ["m1", "m2", "m3"], f"{fid}: marks ordered {ids}")
+        check([mk[i]["mark_index"] for i in ("m1", "m2", "m3")] == want, f"{fid}: mark numbers {[mk[i]['mark_index'] for i in mk]}")
+        check([z["outer_curve_id"] for z in Z if z["figure_id"] == fid] == ["m1", "m2", "m3", "peri"], f"{fid}: zones out of order")
+        check("renumbered" in sec[fid]["import_issues"], f"{fid}: renumbering not reported")
+    check(not sec["eroded"]["import_issues"] and not sec["full"]["import_issues"], "issue reported for a sound export")
+    nc, true = float(sec["eroded_nc"]["outer_broken_share"] or "nan"), 160 / 360
+    print(f"eroded, no centre: broken share of the outer edge {nc:.3f} (true {true:.3f})")
+    check(abs(nc - true) < 0.04, f"broken share without a centre {nc}")
+    check(sec["wedge_sides"]["outer_broken_share"] == "", "broken share given for a wedge with no centre and broken sides")
+    check(sec["wedge"]["outer_broken_share"] == "0.0", "wedge with periosteum only is not 0")
+    check(sec["no_outline"]["outer_broken_share"] == "", "broken share given although no outer edge was traced")
 
     # a periosteum clicked all the way round stops one click short of its start: closed, unless a broken edge fills the gap
     ring = [[100 * math.cos(2 * math.pi * i / 24), 100 * math.sin(2 * math.pi * i / 24)] for i in range(24)]

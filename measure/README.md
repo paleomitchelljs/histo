@@ -1,4 +1,4 @@
-# Histology Measure 0.4
+# Histology Measure 0.5
 
 A browser tool for recording bone-histology section images: scale, outline, growth marks, tissue and a few
 whole-bone observations. You get one JSON file per image. Images never leave your computer: the page reads a local
@@ -16,25 +16,53 @@ teaching tool). This section and the glossary below are the protocol.
    - **Image**: **View** (whole / part / close-up / unusable) and **Light**. If the folder has a photo of the same
      section in other light, choose it under **Other light** and **Align** it: click a landmark on the main image,
      the same landmark on the other image, then a second pair. **P** (or ◑) switches between the two.
-   - **Scale**: **Scale bar**, click both ends, check the length (prefilled from the manifest when known).
+   - **Scale**: **Scale bar**, click both ends, check the length (prefilled from the manifest when known). **Same as** takes the
+     scale of another image in the folder: use it for panels of one figure at one magnification.
    - **Outline**: under **Outer**, trace **Periosteum** where the real outer surface survives and **Broken edge**
      where it doesn't; under **Inner**, trace **Medullary** (the marrow-cavity margin) and **Remodel front** (inner
      limit of readable primary bone) if secondary bone has wiped out the inner marks. A periosteum traced all the way
-     round closes itself. **Centre**: **Click**, **Fit** (refused when the arc is under 90° or clearly not
-     circular), or **None** (wedges).
+     round closes itself. **Centre**: **Auto** (the default: found from the outline), **Click**, or **None**. Mark sizes and
+     numbers do not depend on it.
    - **Marks**: **Mark** (or `N`), click along it, `Enter` to jump a crack, `Esc` to finish. Marks are numbered from
      the inside out automatically. **EFS base** is the inner limit of the external fundamental system. For faint or
      broken sections switch to **Transect**, **New**: click the outer end, the inner end, then each mark where it
-     crosses the line; **Done**. **Total marks**: your total count, traced or not; tick **≥** if some may be hidden.
-   - **Tissue**: answer the picture questions for each zone (see the glossary). **= inner** copies the zone inside;
-     **Copy to rest** fills the undescribed zones.
+     crosses the line; **Done**. Traced marks and crossings share one set of numbers. Check them by eye: a wrong number is
+     corrected in the line's menu (`T`), and two stretches of one mark traced as two are united there with **Join to**.
+     **Total marks**: your total count, traced or not; tick **≥** if some may be hidden.
+   - **Tissue**: answer the picture questions for each zone (see the glossary). **= outer** and **= inner** copy the
+     neighbouring zone; **Copy to rest** fills the undescribed zones.
    - **Bone**: EFS, how far ringed (secondary) osteons reach, ICL, medullary bone, image quality.
    - **Export**: fix anything marked ✕, then **Export** and **Next image**.
 3. If you can't do a step, pick a reason under **Skip** at the bottom of the card. If you can't answer a question,
    press **Unclear** and pick a reason. "Unclear" is useful data, so never guess.
 
+Trace the full path of a mark wherever it can be followed. Where it cannot (crushed bones, fragments), a few crossings still
+give its size, and a bare count is better than nothing.
+
 Drag to pan, wheel to zoom, `0` fits, `[` `]` change step, `?` lists all shortcuts, ☀ shows contrast and brightness.
 When you are not tracing, click a line to select it, drag its points to move them, and right-click a point to delete it.
+
+### Seeing faint marks
+
+- **Unrolled cortex** (▤ or `R`): a second view under the picture, along the bone from left to right, surface on top, marrow
+  cavity below, so growth marks run nearly level. Marks, transects (one click) and crossings can be placed there; they are
+  stored as ordinary image points. A whole bone gives one endless strip, a crushed or partial one a strip per traced piece
+  of surface. **Local** evens out its contrast.
+- **Local contrast** (☀, or `C`): shows every place relative to its surroundings, in grey.
+
+### Assist (off unless switched on, top bar)
+
+| Button | Does |
+|---|---|
+| **Find** (Scale) | Jumps to the most likely scale bar; again for the next one. Check the length |
+| **Draft** (Outline) | Traces the outline, and the marrow cavity if it is one clean hole, against a plain background. Stretches cut by the picture's border become broken edge. Always check it: printed letters or boxes on the bone's edge can be included |
+| **Break** (Outline) | Two clicks on the periosteum turn the stretch between them into broken edge (the shorter way round) |
+| **Cut** (Outline) | Two clicks remove the stretch between them, to be traced again |
+| **Snap** tick box (`S`) | While tracing, follows the line or edge between two clicks and moves the clicks onto it. On transects, moves a crossing onto the line nearest to it. Untick it where it follows the wrong thing, such as a printed box |
+| **Transect, New** | One click in the cortex draws the transect from edge to edge |
+
+Snap only follows what has been clicked: it never adds or suggests a mark. The export records how many clicks of each line were
+followed, placed in the unrolled view, or placed with local contrast on.
 
 ### Glossary of screen terms
 
@@ -52,7 +80,8 @@ When you are not tracing, click a line to select it, drag its points to move the
 | Inner layer (ICL) | The marrow cavity is lined by a smooth band of layered bone with a sharp line on its outer side |
 | Medullary bone | A separate lining of spongy, woven-looking bone inside the marrow cavity |
 | Kastschenko's line (under More) | A wavy cement line where the cortex meets the inner (endosteal) bone |
-| Crushed / Cracks | The section is crushed or deformed / has cracks or infill |
+| Crushed | The *cortex* has been pushed out of shape or its blocks have moved. Sizes are then added up from the pieces. Not for a bone whose marrow alone has collapsed |
+| Cracks | Cracks or infill, but the cortex is still in place |
 
 ## What gets recorded, and why
 
@@ -76,7 +105,10 @@ The export holds what the growth model needs, including *why* something is missi
 
 | Case | What to do |
 |---|---|
-| Wedge or fragment | View: *part*. Outline whatever edges are present; centre **Fit** (needs ~90° of periosteum) or **None**; transects work well |
+| Wedge or fragment | View: *part*. Outline whatever edges are present; transects work well |
+| Crushed bone, displaced blocks | View: *whole*, **Crushed**. Trace periosteum and medullary margin block by block (`Enter` between blocks); worn surface as **Broken edge**. The broken sides of blocks need not be traced. Mark each block's marks, or put a transect through it |
+| Part of a ring only | Trace what is there. Missing surface is restored from the thickness of the cortex beside it |
+| No scale bar, but another panel of the figure has one | **Same as** |
 | Outer cortex eroded or broken | Trace it as **Broken edge**; answer EFS **Unclear** (surface broken) |
 | Inner marks remodelled away | Trace the **Remodel front**; answer how far secondary osteons reach |
 | Marks too faint to trace | Switch to transects; or give only **Total marks**, with **≥** |
@@ -85,12 +117,9 @@ The export holds what the growth model needs, including *why* something is missi
 | A mark splits in two | Trace the split part as a new mark, then edit it (`T`) and set *Branch of* |
 | No usable bone | View: *unusable*, with a reason, then export |
 
-Centre fitting: the centroid of the periosteum if it closes (≥ 330°), otherwise a least-squares circle through the
-periosteum (or through all outer edges if the periosteum spans < 90°). The fit is refused when the arc is under 90°,
-or when the outline is clearly not circular: RMS misfit above 5% of the radius on arcs under 240° (a flattened rib
-gave 10%; a 0.7-aspect ellipse over 200° gives 3%), or above 15% on longer arcs. Fits on elliptical or drifting
-sections are approximate (about 4% of the radius on the demo); the export records `centre_method` and `centre_fit`
-(`rms_rel` = misfit / radius).
+Automatic centre: the middle of the whole outline (periosteum and broken edge together) if it goes round (≥ 330°), otherwise a
+circle through the periosteum if that spans at least 240°; on shorter arcs none is given, because on bones that are not round
+it would be far off (26–33% of the radius at 90–120° on real outlines). The export records `centre_method` and `centre_fit`.
 
 Closed outline: a periosteum clicked all the way round ends a click short of where it started. It is treated as
 closed (for coverage, length and the centroid) when the gap is at most 12% of its length and no broken edge was
@@ -137,16 +166,17 @@ Crossed-polar images are untested.
 
     my_batch/
       manifest.json      {"schema_version": "0.1", "batch_id": "...", "tasks": [ {...}, ... ]}
-      <image files>      PNG / JPEG / WebP (convert TIFF first)
+      <image files>      PNG / JPEG / WebP / TIFF (8 or 16 bits; uncompressed, LZW, Deflate or PackBits)
       exports/           created by the tool when it can write to the folder
 
 Task fields: `figure_id`, `file` (required); `sha256`, `source_id`, `citation`, `taxon`, `specimen`, `element`,
 `view`, `light`, `quality_tier`, `measurable`, `scale_value`, `caption`, `assignment` {measurer, repeat}.
 Without a manifest, each image becomes a task and the identity fields can be typed in.
+`python3 measure/tools/prepare_batch.py FOLDER` writes a manifest for a folder of images; it does not change the images.
 
 Optional task fields for paired images: `companion_file`, `companion_light`.
 
-## Export file (schema 0.4)
+## Export file (schema 0.5)
 
 `<figure_id>__<measurer>__<timestamp>.json`. All coordinates are image pixels, origin top left.
 
@@ -155,8 +185,9 @@ Optional task fields for paired images: `companion_file`, `companion_light`.
 - `setup` {view: whole | part | detail | unusable, light: plain | xpl | lambda | fluorescence | ct | other,
   companion {file, light, sha256, transform [a, b, tx, ty] (main = [a −b; b a]·companion + t), transform_method},
   marks_mode};
-- `calibration` {p1, p2, length, unit}, `centre` [x, y] or null, `centre_method` clicked | fitted | null,
-  `centre_fit` {method, arc_deg, rms_px};
+- `calibration` {p1, p2, length, unit, `same_as` (figure_id of the image it was taken from), `found` (by **Find**)},
+  `centre` [x, y] or null, `centre_auto`, `centre_method` clicked | fitted | null, `centre_fit` {method, arc_deg, rms_px};
+- `aids` {assist, unrolled, local_contrast}: aids used on this image;
 - `section` {position, plane, min_circumference}, `flags`, `scores` (each question's answer plus
   `<key>_reason` for "unclear"), `counts` {visible_marks, visible_at_least, efs_lines_min}, `steps`
   {id: {status: skipped, reason}}, `notes`, `validation_warnings`;
@@ -165,37 +196,88 @@ Optional task fields for paired images: `companion_file`, `companion_light`.
   - marks: mark_index, index_auto, index_uncertain, mark_type (LAG / annulus / uncertain), confidence 1–3,
     in_efs, branch_of;
   - labels: label_index, dye, label_date, age_days;
+  - `how` {clicks, followed, unrolled, local_contrast, draft, across, snapped}: how the points were placed;
   - transects: one segment [outer end, inner end], `ends` {outer, inner}, `crossings[]` {p, t (0 at the outer
-    end), kind, mark_index, index_auto}. Marks are numbered 1 = innermost crossing on that transect;
+    end), kind, mark_index, index_auto}. The numbers are shared with the traced marks and the other transects;
   - boundary curves may carry `zone` (the tissue just inside): `obs` plus the derived descriptors above, `varies`,
     and `legacy` for zones described in 0.3 and not yet re-answered;
 - `field`: the same block for a close-up (no zones);
 - `lacunae[]`, `features` (see the feature finder), `based_on`;
-- `derived` (convenience; recompute from the raw points): per-curve lengths, radii and coverage, transect
+- `derived` (convenience; recompute from the raw points): per-curve lengths, radii and coverage, marks with their share of
+  the cortex and circumference, transect
   distances and radii, zones in radial order, outer-edge coverage, step states, lacuna counts, features.
 
 Zone order: the medullary margin is always innermost and the outer edge (periosteum, else broken edge) always
-outermost; the rest go by distance from the centre, else depth below the outer edge, else kind and index.
+outermost. Any two other curves are ordered where they run side by side, by which one lies further from the medullary
+margin there (else from the centre, else nearer the periosteum). Curves that never run side by side are ordered by their
+mean share of the cortex. That is a best guess on bones that grew lopsidedly, so check those numbers by hand. With no
+margin, centre or outer edge to measure from, curves go by kind and index. The importer applies the same rule.
 
-Exports and drafts from 0.1–0.3 open and migrate: their mark numbers are kept as typed (`index_auto` false), and
-their zone descriptors are kept (`legacy`) until someone answers the new questions.
+### Mark numbers
+
+Traced marks and transect crossings get one set of numbers, 1 = innermost. Each transect is laid against the marks found so
+far so that the order is kept and the shares of the cortex (0 = marrow margin, 1 = surface) differ least; a crossing that fits
+no mark starts a new one; a crossing on a traced line favours that mark. On whole bones the shares allow for one common lean of
+all marks to one side; where surface is lost, they are measured from the restored surface. On simulated sections as uneven as
+real ones (`measure/tools/sim_sections.py`), with half the marks traced:
+
+| | Intact | Broken | Crushed |
+|---|---|---|---|
+| Single numbers right | 87–89% | 80–83% | 82–83% |
+| Whole section without an error | 61–66% | 46–47% | 51–56% |
+| The same up to 0.4.1 (each transect counted for itself) | 14% | 17% | 14% |
+
+So look the numbers over. Numbers typed by hand are kept, for that line or crossing alone.
+
+Up to 0.4.0 curves went by their mean distance from the centre, which could misnumber partial arcs on bones that are not
+round. Opening or importing an older export corrects the automatic numbers; numbers typed by hand are kept.
+
+Exports and drafts from 0.4 open as they are (their centre is kept). Those from 0.1–0.3 migrate: their mark numbers
+are kept as typed (`index_auto` false), and their zone descriptors are kept (`legacy`) until someone answers the new
+questions.
 
 ## Import
 
     python3 measure/tools/import_exports.py <exports folder or files> [--out data_clean] [--min-coverage 180]
 
-Writes `digitized_sections.csv`, `digitized_curves.csv`, `digitized_zones.csv`, `digitized_transects.csv`,
-`digitized_lacunae.csv`, `digitized_features.csv` and `digitized_feature_zones.csv`. Everything is recomputed from
+Writes `digitized_sections.csv`, `digitized_curves.csv`, `digitized_marks.csv`, `digitized_zones.csv`,
+`digitized_transects.csv`, `digitized_lacunae.csv`, `digitized_features.csv` and `digitized_feature_zones.csv`. Everything is recomputed from
 the raw points (the `derived` block is only cross-checked), lengths are in mm, and older exports are migrated. If one
 measurer exported an image more than once, the latest export is kept. Problems go in `import_issues`.
 
-New in 0.4: sections carry `view`, `light`, the other-light image, `centre_method`, `count_lo` / `count_hi`,
-`efs_lines_min`, `periosteum_cov_deg`, `broken_edge_cov_deg`, `outer_broken_share` (whole sections with a centre:
-share of the circle without periosteum), `has_remodel_front`, `score_*_reason` and `steps_skipped`. Zones carry
-`obs_*` and the derived descriptors. `digitized_transects.csv` has one row per transect point (outer end,
-crossings, inner end) with distance from the outer end, radius from the centre and width to the next point inward.
+New in 0.5: `digitized_marks.csv` has one row per growth mark, from every place it was seen: its share of the cortex, its
+circumference (`circ_mm`) and how that was obtained, the degrees traced, the number of crossings and the depth below the surface.
+Sections carry circumference, largest diameter and width at right angles to it, areas and cortical thickness. `count_lo` no
+longer includes marks marked as guesses; `n_marks_linked` is the number of different marks seen.
 
-Each curve has two circumference estimates, and both need a centre:
+`circ_method` (marks) and `size_method` (sections):
+
+- *traced ring*: the mark was traced at least 330° round.
+- *filled ring*: the unseen stretches keep the share of the cortex seen on either side of them.
+- *restored ring*: part of the surface is lost (`outer_restored_deg`); the cortex there is taken to be as thick as beside the gap.
+- *pieces* (crushed): lengths of the blocks' edges added up; a mark's share is applied to them. Bone that is gone is not added,
+  so the sum is a minimum when blocks are missing.
+
+Error of a mark's circumference on simulated bones, median / worst tenth:
+
+| Seen of the mark | Intact | Broken | Crushed |
+|---|---|---|---|
+| 40–80° traced | 1.3 / 6% | 3.8 / 11% | 2.1 / 10% |
+| 3 crossings | 0.5 / 2% | 2.4 / 7% | 0.8 / 3% |
+| Outer circumference of the bone | 0.1 / 0.2% | 3.3 / 10% | 1.0 / 4% |
+
+New in 0.4: sections carry `view`, `light`, the other-light image, `centre_method`, `count_lo` / `count_hi`,
+`efs_lines_min`, `periosteum_cov_deg`, `broken_edge_cov_deg`, `outer_broken_share`, `has_remodel_front`,
+`score_*_reason` and `steps_skipped`. Zones carry `obs_*` and the derived descriptors. `digitized_transects.csv` has
+one row per transect point (outer end, crossings, inner end) with the shared mark number, distance from the outer end, radius
+from the centre and width to the next point inward (`n_from_inner` counts the crossings of that transect alone).
+
+`outer_broken_share` is the share of the outer edge that is lost, by angle. For a whole section it is the share of the
+circle without periosteum, measured from the centre or, if there is none, from the middle of a circle fitted to the whole
+outline. For a fragment it compares the angles covered by broken edge and by periosteum, which is rough: the broken
+sides of a fragment count as loss. A fragment with both edges but no centre gets no value.
+
+The table of curves keeps two older circumference estimates, which need a centre. For marks, use `digitized_marks.csv` instead:
 
 - `circ_polar_mm`: the radius is binned in 5° steps from the centre, gaps are interpolated around the circle,
   and the perimeter is measured. It is given only when the curve covers at least `--min-coverage` degrees.
@@ -209,14 +291,16 @@ Each curve has two circumference estimates, and both need a centre:
 
 Wedges with no centre get `depth_mean_mm`, the mean distance below the periosteum.
 
-`python3 measure/tools/test_import.py` builds exports from the synthetic fixtures' true ellipses and checks the
-import against them.
+Tests (standard library, and Node for the second):
 
-`python3 measure/tools/test_import.py` checks the import against the synthetic fixtures (including a 0.4 eroded
-section with a transect, and a close-up).
+    python3 measure/tools/test_import.py       importer against the synthetic fixtures and older export versions
+    python3 measure/tools/test_geometry.py     tool against importer (same numbers and sizes), and both against simulated
+                                               intact, broken and crushed sections; add folders of exports to compare those too
+
+`geometry.js` holds the rules that `import_exports.py` mirrors: change both, then run the second test.
 
 ## Not yet
 
-A picture glossary with example crops for each answer; transect crossings that take their numbers from traced marks;
-an ellipse fit for the centre; edge snapping; a JSON Schema file; a drift-aware circumference for partial arcs;
-osteon outlines (not just canals); and the feature finder tested on crossed-polar images.
+A picture glossary with example crops for each answer; a sign of how certain an automatic mark number is; matching close-ups to
+their section to check scale bars; a JSON Schema file; osteon outlines (not just canals); and the feature finder tested on
+crossed-polar images.
