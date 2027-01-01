@@ -1,0 +1,30 @@
+#!/usr/bin/env Rscript
+# What a data version holds per species and group, to see where data are missing.
+# Usage: Rscript 43_data_gaps.R [prefix=p01]   ->  data_clean/<prefix>_gaps.csv (one row per species), <prefix>_gaps.png and the table by group on screen
+#   animals          all animals of the species in the tables
+#   ring_animals     animals with at least one sized growth mark; ring_bones, rings likewise (size at death not counted)
+#   unsized          marks counted on bones without any sized mark ("at least" counts taken as they are)
+#   size_range       largest / smallest animal (size at death, same kind of bone; the widest range of any bone): 1 = all alike
+suppressMessages({ library(dplyr); library(readr); library(tidyr) })
+a <- commandArgs(TRUE); PRE <- ifelse(is.na(a[1]), "p01", a[1]); root <- local({ f <- sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value=TRUE)); Sys.getenv("HISTO_ROOT", if (length(f)) normalizePath(file.path(dirname(f[1]), "..")) else getwd()) })
+rd <- function(f) as.data.frame(read_csv(file.path(root, "data_clean", paste0(PRE, "_", f)), show_col_types=FALSE, guess_max=5000)); R <- rd("rings.csv"); E <- rd("elements.csv"); I <- rd("individuals.csv"); M <- rd("species_to_tip.csv")
+G <- list("Amphibians"="Andrias|Bufo|Rhinella|Physalaemus|Pristimantis|Oreophrynella|Kokartus", "Lizards"="Ophisops|Lacerta|Psammodromus|Phymaturus|Dipsosaurus|Sauromalus|Iguana|Cyclura|Amblyrhynchus|Conolophus|Phrynocephalus|Agama|Pogona",
+  "Turtles, plesiosaurs"="Caretta|Cuora|Stigmochelys|Kawanectes", "Crocodile line"="Orthosuchus|Peirosauridae|Crocodylus|Diplocynodon|Alligator|Caiman|Sillosuchus|Saurosuchus", "Early archosauromorphs"="Hyperodapedon|Proterochampsa|Pseudochampsa|Phytosauria|Asilisaurus",
+  "Ornithischians"="Jeholosaurus|Orodromeus|Psittacosaurus|Liaoceratops|Tenontosaurus|Dryosaurus|Iguanodontidae|Maiasaura|Hypacrosaurus",
+  "Sauropodomorphs"="Eoraptor|Chromogisaurus|Plateosaurus|Massospondylus|Sauropod|Mamenchisaurus|Northampton|Janenschia|Apatosaurus|Diplodocus|Camarasaurus|Europasaurus|Alamosaurus|Rapetosaurus",
+  "Theropods"="Herrerasaurus|Sanjuansaurus|Eodromaeus|Syntarsus|Coelophysis|Cryolophosaurus|Ceratosaurus|Allosaurus|Acrocanthosaurus|Meraxes|Albertosaurus|Gorgosaurus|Raptorex|Tyrannosaurus|Rativates|Dromiceiomimus|Similicaudipteryx|Caenagnathidae|Avimaia|Troodont|Saurornitholestes|Tianyuraptor",
+  "Mammal line"="Mycterosaurus|Varanops|Lystrosaurus|Gorgonops|Cyonosaurus|Aelurognathus|Tigricephalus|Arctops|Inostrancevia|Lycosuchus|Scylacosaur|Glanosuchus|Moschorhinus|Olivierosuchus|Hofmeyria|Mirotenthes|Theriognathus|Ictidosuchoides|Tetracynodon|Scaloposaurus|Microgomphodon|Cynognathus|Diademodon|Exaeretodon|Equus")
+grp <- function(s) { s <- M$phylo_tip[match(s, M$species)]; g <- rep(NA_character_, length(s)); for (k in names(G)) { h <- grepl(paste0("^(", G[[k]], ")"), s); if (any(h & !is.na(g))) stop("two groups: ", s[h & !is.na(g)][1]); g[h] <- k }; if (anyNA(g)) stop("no group: ", paste(unique(s[is.na(g)]), collapse=", ")); factor(g, names(G)) }
+if (!"zone" %in% names(R)) R$zone <- NA; R$zone[is.na(R$zone)] <- "mark"; m <- R %>% filter(zone == "mark")
+death <- bind_rows(E %>% filter(kind == "cs", !is.na(size)) %>% select(species, individual, element, dimension, size), R %>% group_by(species, individual, element, dimension) %>% summarise(size=max(size), .groups="drop")) %>% filter(!grepl("^pct_max", dimension))
+span <- death %>% group_by(species, element, dimension, individual) %>% summarise(size=max(size), .groups="drop_last") %>% summarise(r=ifelse(n() > 1, max(size) / min(size), NA), .groups="drop") %>% group_by(species) %>% summarise(size_range=suppressWarnings(max(r, na.rm=TRUE)), .groups="drop") %>% mutate(size_range=ifelse(is.finite(size_range), round(size_range, 2), NA))
+T <- I %>% count(species, name="animals") %>% left_join(m %>% group_by(species) %>% summarise(ring_animals=n_distinct(individual), ring_bones=n_distinct(el_id), rings=n()), by="species") %>%
+  left_join(E %>% filter(!el_id %in% m$el_id, count > 0) %>% group_by(species) %>% summarise(unsized_bones=n(), unsized=sum(floor(count))), by="species") %>% left_join(span, by="species") %>% mutate(across(c(ring_animals, ring_bones, rings, unsized_bones, unsized), ~ coalesce(as.integer(.x), 0L)), group=grp(species), .before=1) %>% arrange(group, desc(rings), desc(animals))
+write_csv(T, file.path(root, "data_clean", paste0(PRE, "_gaps.csv")))
+S <- T %>% group_by(group) %>% summarise(species=n(), with_rings=sum(ring_animals > 0), three_animals=sum(ring_animals >= 3), ring_animals=sum(ring_animals), rings=sum(rings), unsized=sum(unsized), .groups="drop"); print(as.data.frame(S), row.names=FALSE); cat("total:", nrow(T), "species,", sum(T$ring_animals > 0), "with ring sizes,", sum(T$ring_animals >= 3), "with 3 or more such animals,", sum(T$ring_animals == 1), "with one\n")
+if (requireNamespace("ggplot2", quietly=TRUE)) { library(ggplot2); lev <- c("0", "1", "2", "3 or more"); ink <- "#1f1f1f"
+  D <- T %>% mutate(k=factor(lev[pmin(ring_animals, 3) + 1], lev)) %>% count(group, k); D$group <- factor(D$group, rev(names(G)))
+  g <- ggplot(D, aes(n, group, fill=k)) + geom_col(width=.62, colour="white", linewidth=.7, position=position_stack(reverse=TRUE)) + geom_text(aes(label=n, colour=k), position=position_stack(vjust=.5, reverse=TRUE), size=3.6, show.legend=FALSE) +
+    scale_fill_manual(values=setNames(c("#d4d4d4", "#84b9f3", "#338ced", "#0f4a96"), lev), name="Animals with ring sizes", drop=FALSE) + scale_colour_manual(values=setNames(c(ink, ink, "white", "white"), lev)) + scale_x_continuous(expand=expansion(c(0, .03)), breaks=seq(0, 100, 5)) +
+    labs(x="Species", y=NULL) + theme_minimal(base_size=13) + theme(legend.position="top", legend.justification="left", legend.location="plot", panel.grid.major.y=element_blank(), panel.grid.minor=element_blank(), axis.text=element_text(colour=ink), plot.margin=margin(8, 12, 8, 8))
+  ggsave(file.path(root, "data_clean", paste0(PRE, "_gaps.png")), g, width=7, height=4.6, dpi=200, bg="white") }

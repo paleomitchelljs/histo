@@ -8,13 +8,16 @@ REL_DIMS <- c("pct_max_size", "pct_bone_length")          # scaled to the larges
 BODY_DIMS <- c("svl_mm", "total_length_mm", "bsl_mm")
 TAU_ELTYPES <- c("femur","humerus","ulna","radius","tibia","fibula","other")
 CLADE_TIPS <- list(                                        # tips by major clade, for the lost-mark scale (M7)
-  Lissamphibia = c("Andrias","Oreophrynella","Pristimantis"),
-  Lepidosauria = c("Ophisops","Phymaturus","Sauromalus","Phrynocephalus"),
-  Crocodylomorpha = c("Orthosuchus","Crocodylus","Diplocynodon","Alligator","Caiman"),
+  Lissamphibia = c("Andrias","Kokartus","Oreophrynella","Pristimantis","Bufo","Rhinella","Physalaemus"),
+  Lepidosauria = c("Agama","Iguana","Psammodromus","Ophisops","Phymaturus","Sauromalus","Phrynocephalus","Lacerta","Pogona","Dipsosaurus","Cyclura","Amblyrhynchus","Conolophus"),
+  Testudines_Sauropterygia = c("Cuora","Stigmochelys","Caretta","Kawanectes"),        # added 2027-01-01 with the provisional tables (42_stage_provisional.R)
+  Crocodylomorpha = c("Orthosuchus","Peirosauridae","Crocodylus","Diplocynodon","Alligator","Caiman"),
+  Archosauromorpha_other = c("Hyperodapedon","Proterochampsa","Pseudochampsa","Phytosauria","Sillosuchus","Saurosuchus"),   # added 2027-01-01 (42): Triassic, outside crocodylomorphs and dinosaurs
   Dinosauriformes = c("Asilisaurus","Jeholosaurus","Orodromeus","Psittacosaurus","Tenontosaurus","Dryosaurus","Maiasaura","Hypacrosaurus",
     "Plateosaurus","Massospondylus","Mamenchisaurus","Northampton","Janenschia","Apatosaurus","Diplodocus","Camarasaurus","Alamosaurus",
     "Syntarsus","Coelophysis","Ceratosaurus","Allosaurus","Acrocanthosaurus","Meraxes","Albertosaurus","Gorgosaurus","Tyrannosaurus",
-    "Rativates","Saurornitholestes"))                       # every other tip: Synapsida
+    "Rativates","Saurornitholestes","Liaoceratops","Rapetosaurus","Cryolophosaurus","Troodontidae","Tianyuraptor","Similicaudipteryx","Avimaia","Raptorex","Dromiceiomimus","Caenagnathidae","Iguanodontidae",
+    "Herrerasaurus","Sanjuansaurus","Eodromaeus","Eoraptor","Chromogisaurus","Europasaurus","Sauropodiformes1551","Sauropodiformes3314","SauropodaK382"))                       # every other tip: Synapsida
 channel_of <- function(eltype, dimension) ifelse(dimension %in% BODY_DIMS | eltype == "other", dimension, paste(eltype, dimension, sep="|"))
 clade_of_tip <- function(tip) { cl <- rep("Synapsida", length(tip))
   for (n in names(CLADE_TIPS)) cl[tip %in% CLADE_TIPS[[n]]] <- n; cl }
