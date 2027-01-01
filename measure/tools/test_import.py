@@ -168,6 +168,10 @@ def main():
         errs.append(abs(float(row["circ_polar_mm"]) - true) / true)
     print(f"full ring, polar circumference: max relative error {max(errs):.4f}")
     check(max(errs) < 0.01, "full-ring circumference off by more than 1%")
+    inside = {int(r["mark_index"]): float(r["area_mm2"]) for r in rd("marks") if r["figure_id"] == "full"}
+    errs = [abs(inside[m["index"]] - math.pi * m["rx"] * m["ry"] / k ** 2) / (math.pi * m["rx"] * m["ry"] / k ** 2) for m in T["marks"]]
+    print(f"full ring, area inside a mark: max relative error {max(errs):.4f}")
+    check(max(errs) < 0.01, "area inside a mark off by more than 1%")
     ranks = [int(c["radial_rank"]) for c in sorted(full, key=lambda c: (c["kind"] != "medullary", int(c["mark_index"] or 99)))]
     check(ranks == sorted(ranks), f"radial order wrong: {ranks}")
 

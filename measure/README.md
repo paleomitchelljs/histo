@@ -247,7 +247,7 @@ the raw points (the `derived` block is only cross-checked), lengths are in mm, a
 measurer exported an image more than once, the latest export is kept. Problems go in `import_issues`.
 
 New in 0.5: `digitized_marks.csv` has one row per growth mark, from every place it was seen: its share of the cortex, its
-circumference (`circ_mm`) and how that was obtained, the degrees traced, the number of crossings and the depth below the surface.
+circumference (`circ_mm`), for rings the area inside it (`area_mm2`), how that was obtained, the degrees traced, the number of crossings and the depth below the surface.
 Sections carry circumference, largest diameter and width at right angles to it, areas and cortical thickness. `count_lo` no
 longer includes marks marked as guesses; `n_marks_linked` is the number of different marks seen.
 

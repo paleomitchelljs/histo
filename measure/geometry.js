@@ -272,13 +272,13 @@ function standingEdge(d) { const inner = pieces(d, "medullary"); return [...piec
 // stretches keep the share of the cortex seen on either side of them. pieces (crushed bones): the share is applied to the
 // summed lengths of the inner and outer edges.
 function markSize(d, R, traced, crossed) {
-  const out = { circ: null, method: null, seen: null, share: null, share_sd: null, share_n: 0 };
+  const out = { circ: null, area: null, method: null, seen: null, share: null, share_sd: null, share_n: 0 };
   const spread = (v) => { const m = mean(v); Object.assign(out, { share: m, share_n: v.length, share_sd: Math.sqrt(sum(v.map((x) => (x - m) ** 2)) / v.length) }); };
   if (R) { const b = traced.length ? binPoints(fine(traced.flatMap((c) => c.segments)), R.z) : new Array(NB).fill(null);
     const seen = b.map((r, i) => (r != null ? clamp((r - R.rin[i]) / (R.rout[i] - R.rin[i] || 1)) : null)); out.seen = seen.filter((s) => s != null).length * BIN;
     for (const p of crossed) { const k = Math.floor(angle(p, R.z) / BIN) % NB; if (seen[k] == null) seen[k] = ringShare(R, p); }
     const have = seen.filter((s) => s != null); if (!have.length) return out;
-    spread(have); out.circ = starPerimeter(fillCircular(seen).map((s, i) => R.rin[i] + s * (R.rout[i] - R.rin[i]))); out.method = out.seen >= 330 ? "traced ring" : "filled ring"; return out; }
+    spread(have); const at = fillCircular(seen).map((s, i) => R.rin[i] + s * (R.rout[i] - R.rin[i])); out.circ = starPerimeter(at); out.area = .5 * Math.sin(BIN * Math.PI / 180) * sum(at.map((r, i) => r * at[(i + 1) % NB])); out.method = out.seen >= 330 ? "traced ring" : "filled ring"; return out; }
   const inner = pieces(d, "medullary"), peri = pieces(d, "periosteum"), outer = peri.length ? peri : pieces(d, "broken_edge"); if (!inner.length || !outer.length) return out;
   const v = traced.flatMap((c) => sample(c, 40).map((q) => edgeShare(q, inner, outer))).filter((x) => x != null), w = crossed.map((p) => edgeShare(p, inner, outer, false)); if (!v.length && !w.length) return out;
   const k = v.length ? Math.max(1, v.length / 8) : 0, f = ((v.length ? mean(v) * k : 0) + sum(w)) / (k + w.length);      // a traced line speaks for more of the ring than one crossing

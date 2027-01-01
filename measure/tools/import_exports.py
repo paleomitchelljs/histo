@@ -629,10 +629,10 @@ def standing_edge(d):
 
 def mark_size(d, R, traced, crossed):
     """Circumference (px) of a mark from the lines traced along it and the points where transects cross it.
-    -> {circ, method, seen (degrees), share, share_sd, share_n}; circ is None if it cannot be told.
+    -> {circ, area, method, seen (degrees), share, share_sd, share_n}; circ is None if it cannot be told, area (px2, inside the mark) only for rings.
     ring: the unseen stretches keep the share of the cortex seen on either side of them.
     pieces (crushed bones): the share is applied to the summed lengths of the inner and outer edges."""
-    out = {"circ": None, "method": None, "seen": None, "share": None, "share_sd": None, "share_n": 0}
+    out = {"circ": None, "area": None, "method": None, "seen": None, "share": None, "share_sd": None, "share_n": 0}
 
     def spread(v):
         m = sum(v) / len(v)
@@ -650,7 +650,9 @@ def mark_size(d, R, traced, crossed):
         if have:
             spread(have)
             full = fill_circular(seen)
-            out["circ"] = star_perimeter([i + s * (o - i) for s, i, o in zip(full, R["rin"], R["rout"])])
+            at = [i + s * (o - i) for s, i, o in zip(full, R["rin"], R["rout"])]
+            out["circ"] = star_perimeter(at)
+            out["area"] = .5 * math.sin(math.radians(BIN)) * sum(p * q for p, q in zip(at, at[1:] + at[:1]))
             out["method"] = "traced ring" if out["seen"] >= 330 else "filled ring"
         return out
     inner, peri = pieces(d, "medullary"), pieces(d, "periosteum")
@@ -921,6 +923,7 @@ def process(path, d, args):
                               n_branches=sum(c.get("branch_of") in {t["id"] for t in tc} for c in d["curves"] if c["kind"] == "mark"),
                               cortex_share=r4(size["share"]), cortex_share_sd=r4(size["share_sd"]) if size["share_n"] > 1 else None,
                               n_places=size["share_n"], traced_deg=size["seen"], circ_mm=r4(mm(size["circ"])) if size["circ"] is not None else None,
+                              area_mm2=r4(size["area"] * (mm(1) or math.nan) ** 2) if size["area"] is not None and k else None,
                               circ_method=size["method"] if k else None, depth_mean_mm=r4(mm(st_mean(deep + deep_x))) if deep + deep_x else None))
 
     lac = d.get("lacunae") or []
